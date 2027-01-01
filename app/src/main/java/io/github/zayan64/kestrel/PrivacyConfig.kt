@@ -10,7 +10,8 @@ import org.mozilla.geckoview.GeckoSessionSettings
 object PrivacyConfig {
 
     const val DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q=%s"
-    const val HOME_URL = "https://duckduckgo.com/"
+    const val NEW_TAB_URL = "kestrel://newtab"
+    const val HOME_URL = NEW_TAB_URL
 
     fun buildRuntimeSettings(): GeckoRuntimeSettings {
         val contentBlocking = ContentBlocking.Settings.Builder()

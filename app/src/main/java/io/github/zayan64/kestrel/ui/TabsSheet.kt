@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import io.github.zayan64.kestrel.engine.BrowserTab
 
 private val PrivateAccent = Color(0xFFB388FF)
+private val SheetBg = Color(0xFF121A26)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,7 +62,11 @@ fun TabsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val visibleTabs = if (showPrivate) privateTabs else normalTabs
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -127,8 +132,8 @@ fun TabsSheet(
                         val isActive = tab.id == activeTabId
                         val containerColor = when {
                             isActive && tab.isPrivate -> PrivateAccent.copy(alpha = 0.22f)
-                            isActive -> MaterialTheme.colorScheme.primaryContainer
-                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            isActive -> Color(0xFF1E3A5F)
+                            else -> Color(0xFF192434)
                         }
 
                         Surface(
@@ -150,7 +155,7 @@ fun TabsSheet(
                                 Icon(
                                     imageVector = if (tab.isPrivate) Icons.Default.Lock else Icons.Default.Public,
                                     contentDescription = null,
-                                    tint = if (tab.isPrivate) PrivateAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (tab.isPrivate) PrivateAccent else Color(0xFF38BDF8)
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -162,7 +167,7 @@ fun TabsSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = tab.url,
+                                        text = if (tab.isNewTab) "Kestrel Start" else tab.displayHost,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
