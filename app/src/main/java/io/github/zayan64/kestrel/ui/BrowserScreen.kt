@@ -104,6 +104,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.zayan64.kestrel.KestrelApp
 import io.github.zayan64.kestrel.PrivacyConfig
 import io.github.zayan64.kestrel.R
+import io.github.zayan64.kestrel.data.DohProvider
 import io.github.zayan64.kestrel.data.SearchEngine
 import io.github.zayan64.kestrel.engine.BrowserTab
 import io.github.zayan64.kestrel.engine.TabManager
@@ -184,7 +185,7 @@ fun BrowserScreen(
                 .fillMaxWidth()
                 .background(BgDeep)
         ) {
-            // Single persistent GeckoView backed by SurfaceView for smooth hardware-composited scrolling.
+            // Single persistent GeckoView backed by TextureView (avoids blank SurfaceView compositing inside Compose).
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -193,7 +194,7 @@ fun BrowserScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        setViewBackend(GeckoView.BACKEND_SURFACE_VIEW)
+                        setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
                         coverUntilFirstPaint(0xFF0B111A.toInt())
                     }
                 },
@@ -959,6 +960,24 @@ private fun ShieldAndSettingsSheet(
                 }
             }
 
+            if (!tab.isNewTab && tab.displayHost.isNotBlank()) {
+                val isExempt = dataStore.isHostExempt(tab.displayHost)
+                Spacer(Modifier.height(12.dp))
+                ToggleRow(
+                    title = "Shield on ${tab.displayHost}",
+                    subtitle = if (isExempt) "Disabled for this site (compatibility mode)" else "Strict tracking protection active",
+                    checked = !isExempt,
+                    onCheckedChange = {
+                        val nowExempt = tabManager.toggleSiteShieldException(tab)
+                        Toast.makeText(
+                            context,
+                            if (nowExempt) "Shield paused for ${tab.displayHost}" else "Shield enabled for ${tab.displayHost}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+
             Spacer(Modifier.height(14.dp))
             Text("Search Engine", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
@@ -991,6 +1010,50 @@ private fun ShieldAndSettingsSheet(
                     val updated = st.copy(httpsOnly = checked)
                     dataStore.updateSettings { updated }
                     PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                }
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("DNS-over-HTTPS (DoH)", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DohProvider.entries.forEach { provider ->
+                    FilterChip(
+                        selected = st.dohProvider == provider,
+                        onClick = {
+                            val updated = st.copy(dohProvider = provider)
+                            dataStore.updateSettings { updated }
+                            PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                            Toast.makeText(context, "DoH: ${provider.label} (restart to apply)", Toast.LENGTH_SHORT).show()
+                        },
+                        label = { Text(provider.label, fontSize = 12.sp) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            ToggleRow(
+                title = "Strip Tracking Parameters",
+                subtitle = "Removes utm_*, fbclid, gclid, igshid, etc.",
+                checked = st.stripTrackingParams,
+                onCheckedChange = { checked ->
+                    dataStore.updateSettings { it.copy(stripTrackingParams = checked) }
+                }
+            )
+            ToggleRow(
+                title = "Resist Fingerprinting (RFP)",
+                subtitle = "Stronger anti-fingerprinting (may force light/UTC; restart)",
+                checked = st.resistFingerprinting,
+                onCheckedChange = { checked ->
+                    val updated = st.copy(resistFingerprinting = checked)
+                    dataStore.updateSettings { updated }
+                    PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                }
+            )
+            ToggleRow(
+                title = "Clear History & Site Data on Exit",
+                subtitle = "Wipes browsing history & cookies when closing Kestrel",
+                checked = st.clearOnExit,
+                onCheckedChange = { checked ->
+                    dataStore.updateSettings { it.copy(clearOnExit = checked) }
                 }
             )
             ToggleRow(

@@ -131,6 +131,11 @@ class MainActivity : ComponentActivity() {
         androidPermLauncherRef = null
         pendingAndroidPermCallback = null
         if (isFinishing) {
+            val app = application as KestrelApp
+            if (app.dataStore.settings.clearOnExit) {
+                app.dataStore.clearHistory()
+                tabManager.clearAllSiteData()
+            }
             tabManager.releaseAllSessions()
         } else {
             tabManager.persistNormalTabs()

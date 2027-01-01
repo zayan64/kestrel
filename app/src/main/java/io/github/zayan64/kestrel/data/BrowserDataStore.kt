@@ -2,9 +2,9 @@ package io.github.zayan64.kestrel.data
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,6 +20,18 @@ enum class SearchEngine(val label: String, val template: String) {
     companion object {
         fun fromName(name: String?): SearchEngine =
             entries.firstOrNull { it.name == name } ?: DUCKDUCKGO
+    }
+}
+
+enum class DohProvider(val label: String, val uri: String?) {
+    OFF("System", null),
+    QUAD9("Quad9", "https://dns.quad9.net/dns-query"),
+    MULLVAD("Mullvad", "https://dns.mullvad.net/dns-query"),
+    CLOUDFLARE("Cloudflare", "https://mozilla.cloudflare-dns.com/dns-query");
+
+    companion object {
+        fun fromName(name: String?): DohProvider =
+            entries.firstOrNull { it.name == name } ?: OFF
     }
 }
 
@@ -40,8 +52,12 @@ data class HistoryEntry(
 @Immutable
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val dohProvider: DohProvider = DohProvider.OFF,
     val httpsOnly: Boolean = false,
     val webrtcHardening: Boolean = true,
+    val stripTrackingParams: Boolean = true,
+    val resistFingerprinting: Boolean = false,
+    val clearOnExit: Boolean = false,
     val smoothScroll: Boolean = true,
     val ublockAutoInstallAttempted: Boolean = false,
     val ublockInstalled: Boolean = false
@@ -55,6 +71,7 @@ class BrowserDataStore(context: Context) {
 
     val bookmarks = mutableStateListOf<BookmarkEntry>()
     val history = mutableStateListOf<HistoryEntry>()
+    val exemptHosts = mutableStateListOf<String>()
     var settings by mutableStateOf(BrowserSettings())
         private set
 
@@ -90,6 +107,25 @@ class BrowserDataStore(context: Context) {
         if (bookmarks.removeAll { it.url == url }) {
             saveAsync()
         }
+    }
+
+    fun isHostExempt(host: String): Boolean {
+        val clean = host.lowercase().removePrefix("www.")
+        return clean.isNotBlank() && exemptHosts.contains(clean)
+    }
+
+    fun toggleHostExempt(host: String): Boolean {
+        val clean = host.lowercase().removePrefix("www.")
+        if (clean.isBlank()) return false
+        val nowExempt = if (exemptHosts.contains(clean)) {
+            exemptHosts.remove(clean)
+            false
+        } else {
+            exemptHosts.add(clean)
+            true
+        }
+        saveAsync()
+        return nowExempt
     }
 
     fun recordHistory(url: String, title: String) {
@@ -137,6 +173,26 @@ class BrowserDataStore(context: Context) {
         return results.entries.map { it.key to it.value }
     }
 
+    fun exportBackupJson(): String {
+        val root = JSONObject()
+        root.put("schema", 2)
+        root.put("exportedAt", System.currentTimeMillis())
+        val bmArr = JSONArray()
+        for (b in bookmarks) {
+            bmArr.put(
+                JSONObject()
+                    .put("url", b.url)
+                    .put("title", b.title)
+                    .put("addedAt", b.addedAt)
+            )
+        }
+        root.put("bookmarks", bmArr)
+        val exArr = JSONArray()
+        for (h in exemptHosts) exArr.put(h)
+        root.put("exemptHosts", exArr)
+        return root.toString(2)
+    }
+
     private fun load() {
         if (!file.exists()) return
         runCatching {
@@ -145,8 +201,12 @@ class BrowserDataStore(context: Context) {
             root.optJSONObject("settings")?.let { s ->
                 settings = BrowserSettings(
                     searchEngine = SearchEngine.fromName(s.optString("searchEngine", "")),
+                    dohProvider = DohProvider.fromName(s.optString("dohProvider", "")),
                     httpsOnly = s.optBoolean("httpsOnly", false),
                     webrtcHardening = s.optBoolean("webrtcHardening", true),
+                    stripTrackingParams = s.optBoolean("stripTrackingParams", true),
+                    resistFingerprinting = s.optBoolean("resistFingerprinting", false),
+                    clearOnExit = s.optBoolean("clearOnExit", false),
                     smoothScroll = s.optBoolean("smoothScroll", true),
                     ublockAutoInstallAttempted = s.optBoolean("ublockAutoInstallAttempted", false),
                     ublockInstalled = s.optBoolean("ublockInstalled", false)
@@ -182,12 +242,21 @@ class BrowserDataStore(context: Context) {
                     )
                 }
             }
+
+            exemptHosts.clear()
+            root.optJSONArray("exemptHosts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val h = arr.optString(i, "").trim().lowercase()
+                    if (h.isNotBlank()) exemptHosts.add(h)
+                }
+            }
         }
     }
 
     private fun saveAsync() {
         val bmSnap = bookmarks.toList()
         val hiSnap = history.toList()
+        val exSnap = exemptHosts.toList()
         val stSnap = settings
         io.execute {
             runCatching {
@@ -196,8 +265,12 @@ class BrowserDataStore(context: Context) {
                     "settings",
                     JSONObject()
                         .put("searchEngine", stSnap.searchEngine.name)
+                        .put("dohProvider", stSnap.dohProvider.name)
                         .put("httpsOnly", stSnap.httpsOnly)
                         .put("webrtcHardening", stSnap.webrtcHardening)
+                        .put("stripTrackingParams", stSnap.stripTrackingParams)
+                        .put("resistFingerprinting", stSnap.resistFingerprinting)
+                        .put("clearOnExit", stSnap.clearOnExit)
                         .put("smoothScroll", stSnap.smoothScroll)
                         .put("ublockAutoInstallAttempted", stSnap.ublockAutoInstallAttempted)
                         .put("ublockInstalled", stSnap.ublockInstalled)
@@ -223,6 +296,10 @@ class BrowserDataStore(context: Context) {
                     )
                 }
                 root.put("history", hiArr)
+
+                val exArr = JSONArray()
+                for (h in exSnap) exArr.put(h)
+                root.put("exemptHosts", exArr)
 
                 tmpFile.writeText(root.toString(), Charsets.UTF_8)
                 if (!tmpFile.renameTo(file)) {

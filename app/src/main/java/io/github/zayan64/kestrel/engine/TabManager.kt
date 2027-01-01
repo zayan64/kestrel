@@ -18,6 +18,7 @@ import io.github.zayan64.kestrel.PrivacyConfig
 import io.github.zayan64.kestrel.data.BrowserDataStore
 import io.github.zayan64.kestrel.data.SavedTabState
 import io.github.zayan64.kestrel.data.TabSnapshotStore
+import io.github.zayan64.kestrel.data.UrlSanitizer
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -221,7 +222,8 @@ class TabManager(
         val newSession = GeckoSession(
             PrivacyConfig.buildSessionSettings(
                 isPrivate = tab.isPrivate,
-                desktopMode = tab.desktopMode
+                desktopMode = tab.desktopMode,
+                trackingProtection = !dataStore.isHostExempt(tab.displayHost)
             )
         )
         attachDelegates(tab, newSession)
@@ -239,7 +241,8 @@ class TabManager(
     fun navigate(tab: BrowserTab, rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
-        val target = resolveUrlOrSearch(trimmed, dataStore.settings.searchEngine.template)
+        val resolved = resolveUrlOrSearch(trimmed, dataStore.settings.searchEngine.template)
+        val target = if (dataStore.settings.stripTrackingParams) UrlSanitizer.sanitize(resolved) else resolved
         tab.url = target
         tab.title = ""
         tab.progress = 5
@@ -273,6 +276,16 @@ class TabManager(
         }
         session.reload()
         persistNormalTabs()
+    }
+
+    fun toggleSiteShieldException(tab: BrowserTab): Boolean {
+        val host = tab.displayHost
+        val nowExempt = dataStore.toggleHostExempt(host)
+        tab.session?.takeIf { it.isOpen }?.let { s ->
+            s.settings.useTrackingProtection = !nowExempt
+            s.reload()
+        }
+        return nowExempt
     }
 
     // Find in page
@@ -384,7 +397,7 @@ class TabManager(
     private fun attachDelegates(tab: BrowserTab, session: GeckoSession) {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                if (!url.startsWith("data:text/html")) {
+                if (!url.startsWith("data:text/html") && url != "about:blank") {
                     tab.url = url
                     tab.isSecure = url.startsWith("https://")
                 }
@@ -483,7 +496,7 @@ class TabManager(
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
-                if (!url.isNullOrBlank() && !url.startsWith("data:text/html")) {
+                if (!url.isNullOrBlank() && !url.startsWith("data:text/html") && url != "about:blank") {
                     tab.url = url
                     tab.isSecure = url.startsWith("https://")
                 }

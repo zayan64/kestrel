@@ -17,13 +17,21 @@ object PrivacyConfig {
 
     fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): File {
         val configFile = File(context.filesDir, "geckoview-config.yaml")
+        val dohUri = settings.dohProvider.uri
         val yaml = buildString {
             appendLine("prefs:")
             appendLine("  media.peerconnection.ice.default_address_only: ${settings.webrtcHardening}")
             appendLine("  media.peerconnection.ice.no_host: ${settings.webrtcHardening}")
             appendLine("  dom.security.https_only_mode: ${settings.httpsOnly}")
+            appendLine("  privacy.resistFingerprinting: ${settings.resistFingerprinting}")
             appendLine("  apz.overscroll.enabled: ${settings.smoothScroll}")
             appendLine("  general.smoothScroll: ${settings.smoothScroll}")
+            if (dohUri != null) {
+                appendLine("  network.trr.mode: 2")
+                appendLine("  network.trr.uri: \"$dohUri\"")
+            } else {
+                appendLine("  network.trr.mode: 0")
+            }
         }
         runCatching { configFile.writeText(yaml, Charsets.UTF_8) }
         return configFile
@@ -62,7 +70,8 @@ object PrivacyConfig {
 
     fun buildSessionSettings(
         isPrivate: Boolean,
-        desktopMode: Boolean = false
+        desktopMode: Boolean = false,
+        trackingProtection: Boolean = true
     ): GeckoSessionSettings {
         val uaMode = if (desktopMode) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -72,7 +81,7 @@ object PrivacyConfig {
         return GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
             .userAgentMode(uaMode)
-            .useTrackingProtection(true)
+            .useTrackingProtection(trackingProtection)
             .build()
     }
 }

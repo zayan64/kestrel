@@ -1,6 +1,8 @@
 package io.github.zayan64.kestrel.ui
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,6 +93,33 @@ fun LibrarySheet(
             Spacer(Modifier.height(12.dp))
 
             if (tabIdx == 0) {
+                val context = LocalContext.current
+                if (dataStore.bookmarks.isNotEmpty() || dataStore.exemptHosts.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_TEXT, dataStore.exportBackupJson())
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Export Kestrel backup"))
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF263348),
+                                contentColor = LibText
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Export Bookmarks & Shield Backup (JSON)")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (dataStore.bookmarks.isEmpty()) {
                     EmptyLib("No bookmarks yet. Tap the star in the menu to save a page.")
                 } else {
