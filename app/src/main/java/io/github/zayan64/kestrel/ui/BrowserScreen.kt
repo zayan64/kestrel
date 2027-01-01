@@ -124,7 +124,6 @@ fun BrowserScreen(
                             )
                         )
 
-                        // Tab switcher button with live count
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.5.dp, accent),
@@ -182,9 +181,7 @@ fun BrowserScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(if (activeTab.desktopMode) "Mobile site" else "Desktop site")
-                                    },
+                                    text = { Text(if (activeTab.desktopMode) "Mobile site" else "Desktop site") },
                                     leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
                                     onClick = {
                                         showMenu = false

@@ -11,6 +11,7 @@ import io.github.zayan64.kestrel.data.SavedTabState
 import io.github.zayan64.kestrel.data.TabSnapshotStore
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.StorageController
 import java.net.URLEncoder
 import java.util.UUID
@@ -38,10 +39,6 @@ class BrowserTab(
         }
 }
 
-/**
- * Owns all BrowserTabs and lazily opens GeckoSessions so restoring 10+ tabs
- * never spikes RAM on 4 GB devices.
- */
 class TabManager(
     private val runtime: GeckoRuntime,
     private val snapshotStore: TabSnapshotStore
@@ -93,9 +90,7 @@ class TabManager(
     ): BrowserTab {
         val tab = BrowserTab(isPrivate = isPrivate, initialUrl = url)
         tabs.add(tab)
-        if (select) {
-            selectTab(tab.id)
-        }
+        if (select) selectTab(tab.id)
         persistNormalTabs()
         return tab
     }
@@ -120,8 +115,7 @@ class TabManager(
         }
 
         if (activeTabId == tabId) {
-            val nextIndex = (index - 1).coerceAtLeast(0)
-            selectTab(tabs[nextIndex].id)
+            selectTab(tabs[(index - 1).coerceAtLeast(0)].id)
         }
         persistNormalTabs()
     }
@@ -135,7 +129,6 @@ class TabManager(
             tab.session = null
             tabs.remove(tab)
         }
-        // Best-effort purge of private-mode storage
         runCatching {
             runtime.storageController.clearData(
                 StorageController.ClearFlags.COOKIES or
@@ -178,9 +171,9 @@ class TabManager(
         tab.desktopMode = !tab.desktopMode
         val session = ensureSession(tab)
         session.settings.userAgentMode = if (tab.desktopMode) {
-            org.mozilla.geckoview.GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         } else {
-            org.mozilla.geckoview.GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         }
         session.reload()
         persistNormalTabs()
@@ -227,9 +220,7 @@ class TabManager(
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    tab.title = title
-                }
+                if (!title.isNullOrBlank()) tab.title = title
             }
         }
 
@@ -248,9 +239,7 @@ class TabManager(
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
-                if (!url.isNullOrBlank()) {
-                    tab.url = url
-                }
+                if (!url.isNullOrBlank()) tab.url = url
             }
         }
     }

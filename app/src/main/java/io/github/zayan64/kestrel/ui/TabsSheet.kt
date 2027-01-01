@@ -61,10 +61,7 @@ fun TabsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val visibleTabs = if (showPrivate) privateTabs else normalTabs
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

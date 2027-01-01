@@ -23,10 +23,34 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Ensure Android SDK Platform 35
+        run: |
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDK_MANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "8.10.2"
+
+      - name: Resolve Latest GeckoView Version
+        id: gv
+        run: |
+          python3 - << 'PY'
+          import os, urllib.request, xml.etree.ElementTree as ET
+          url = "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml"
+          with urllib.request.urlopen(url, timeout=30) as r:
+              root = ET.fromstring(r.read())
+          ver = root.findtext("./versioning/release") or root.findtext("./versioning/latest")
+          if not ver:
+              raise SystemExit("Could not find GeckoView release version")
+          print("Resolved GeckoView:", ver)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"version={ver}\n")
+          PY
 
       - name: Resolve Version & Release Tag
         id: ver
@@ -62,12 +86,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle :app:assembleRelease --no-daemon --stacktrace
+          gradle :app:assembleRelease -PgeckoViewVersion="${{ steps.gv.outputs.version }}" --no-daemon --stacktrace
           APK_IN=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           APK_OUT="kestrel-${{ steps.ver.outputs.tag }}-arm64-v8a.apk"
           cp "$APK_IN" "$APK_OUT"
           sha256sum "$APK_OUT" > SHA256SUMS.txt
-          echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

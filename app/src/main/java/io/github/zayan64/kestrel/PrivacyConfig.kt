@@ -6,14 +6,13 @@ import org.mozilla.geckoview.GeckoSessionSettings
 
 /**
  * Centralized LibreWolf-inspired privacy defaults for GeckoView.
- * All hardening flags live here so Phase 2 UI toggles can mutate one source of truth.
  */
 object PrivacyConfig {
 
     const val DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q=%s"
     const val HOME_URL = "https://duckduckgo.com/"
 
-    fun buildRuntimeSettings(debug: Boolean = false): GeckoRuntimeSettings {
+    fun buildRuntimeSettings(): GeckoRuntimeSettings {
         val contentBlocking = ContentBlocking.Settings.Builder()
             .antiTracking(
                 ContentBlocking.AntiTracking.DEFAULT or
@@ -31,8 +30,8 @@ object PrivacyConfig {
         return GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlocking)
             .aboutConfigEnabled(true)
-            .remoteDebuggingEnabled(debug)
-            .consoleOutput(debug)
+            .remoteDebuggingEnabled(false)
+            .consoleOutput(false)
             .javaScriptEnabled(true)
             .webManifest(false)
             .globalPrivacyControlEnabled(true)

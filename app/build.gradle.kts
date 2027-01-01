@@ -13,8 +13,13 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
-val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 3
-val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.1"
+val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+
+// Dynamically passed from CI via maven-metadata.xml; safe fallback for local builds
+val geckoViewVersion = (findProperty("geckoViewVersion") as String?)
+    ?.takeIf { it.isNotBlank() }
+    ?: "153.0.20260727124451"
 
 android {
     namespace = "io.github.zayan64.kestrel"
@@ -79,8 +84,7 @@ android {
 }
 
 dependencies {
-    // Hardened arm64-v8a GeckoView engine (verify latest at maven.mozilla.org)
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:159.0.20261102144711")
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoViewVersion")
 
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.compose.ui:ui")

@@ -18,10 +18,6 @@ data class SavedTabsPayload(
     val activeTabId: String?
 )
 
-/**
- * Schema-versioned atomic persistence for normal tabs only.
- * Private tabs are intentionally never written to disk.
- */
 class TabSnapshotStore(context: Context) {
 
     private val file = File(context.filesDir, "tabs_v1.json")
