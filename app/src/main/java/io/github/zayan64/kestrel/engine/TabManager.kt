@@ -1,8 +1,13 @@
 package io.github.zayan64.kestrel.engine
 
+import android.app.DownloadManager
+import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.webkit.URLUtil
+import android.widget.Toast
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,6 +15,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.zayan64.kestrel.PrivacyConfig
+import io.github.zayan64.kestrel.data.BrowserDataStore
 import io.github.zayan64.kestrel.data.SavedTabState
 import io.github.zayan64.kestrel.data.TabSnapshotStore
 import org.mozilla.geckoview.GeckoResult
@@ -18,6 +24,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -61,14 +68,39 @@ class BrowserTab(
         }
 }
 
+data class PendingPermissionRequest(
+    val host: String,
+    val label: String,
+    val result: GeckoResult<Int>
+)
+
 class TabManager(
+    private val context: Context,
     private val runtime: GeckoRuntime,
-    private val snapshotStore: TabSnapshotStore
+    private val snapshotStore: TabSnapshotStore,
+    val dataStore: BrowserDataStore,
+    private val onRequestAndroidPermissions: (Array<String>, GeckoSession.PermissionDelegate.Callback) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     val tabs = mutableStateListOf<BrowserTab>()
     var activeTabId by mutableStateOf<String?>(null)
+        private set
+
+    var isFullscreen by mutableStateOf(false)
+        private set
+
+    // Find in page state
+    var isFindVisible by mutableStateOf(false)
+        private set
+    var findQuery by mutableStateOf("")
+    var findCurrent by mutableIntStateOf(0)
+        private set
+    var findTotal by mutableIntStateOf(0)
+        private set
+
+    // Pending website permission dialog
+    var pendingPermission by mutableStateOf<PendingPermissionRequest?>(null)
         private set
 
     val activeTab: BrowserTab?
@@ -122,12 +154,21 @@ class TabManager(
     fun selectTab(tabId: String) {
         val target = tabs.firstOrNull { it.id == tabId } ?: return
         target.lastActiveAt = System.nanoTime()
+        isFullscreen = false
+        closeFind()
         activeTabId = target.id
         if (!target.isNewTab) {
             ensureSession(target)
         }
         trimLiveSessions(exceptTabId = target.id)
         persistNormalTabs()
+    }
+
+    fun switchRelativeTab(delta: Int) {
+        if (tabs.size < 2) return
+        val currentIdx = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
+        val nextIdx = (currentIdx + delta + tabs.size) % tabs.size
+        selectTab(tabs[nextIdx].id)
     }
 
     fun closeTab(tabId: String) {
@@ -198,11 +239,12 @@ class TabManager(
     fun navigate(tab: BrowserTab, rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
-        val target = resolveUrlOrSearch(trimmed)
+        val target = resolveUrlOrSearch(trimmed, dataStore.settings.searchEngine.template)
         tab.url = target
         tab.title = ""
         tab.progress = 5
         tab.lastActiveAt = System.nanoTime()
+        closeFind()
         val session = ensureSession(tab, loadInitial = false)
         session.loadUri(target)
         persistNormalTabs()
@@ -210,6 +252,8 @@ class TabManager(
 
     fun goHome(tab: BrowserTab) {
         tab.session?.takeIf { it.isOpen }?.stop()
+        isFullscreen = false
+        closeFind()
         tab.url = PrivacyConfig.NEW_TAB_URL
         tab.title = ""
         tab.progress = 0
@@ -231,6 +275,47 @@ class TabManager(
         persistNormalTabs()
     }
 
+    // Find in page
+    fun openFind() {
+        if (activeTab?.isNewTab == true) return
+        isFindVisible = true
+    }
+
+    fun closeFind() {
+        isFindVisible = false
+        findQuery = ""
+        findCurrent = 0
+        findTotal = 0
+        activeTab?.session?.takeIf { it.isOpen }?.finder?.clear()
+    }
+
+    fun performFind(query: String, backwards: Boolean = false) {
+        findQuery = query
+        val session = activeTab?.session?.takeIf { it.isOpen } ?: return
+        if (query.isBlank()) {
+            findCurrent = 0
+            findTotal = 0
+            session.finder.clear()
+            return
+        }
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        session.finder.find(query, flags).accept { res ->
+            if (res != null) {
+                findCurrent = res.current
+                findTotal = res.total
+            }
+        }
+    }
+
+    fun respondToPendingPermission(allow: Boolean) {
+        val req = pendingPermission ?: return
+        pendingPermission = null
+        req.result.complete(
+            if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+        )
+    }
+
     fun persistNormalTabs() {
         val saved = normalTabs.map {
             SavedTabState(
@@ -250,10 +335,6 @@ class TabManager(
         tabs.forEach { closeSessionSafely(it) }
     }
 
-    /**
-     * Hibernates least-recently-used background tabs beyond MAX_LIVE_SESSIONS
-     * to keep RAM tight on 4 GB devices.
-     */
     private fun trimLiveSessions(exceptTabId: String) {
         val liveBackground = tabs
             .filter { it.id != exceptTabId && it.session?.isOpen == true }
@@ -274,6 +355,32 @@ class TabManager(
         }
     }
 
+    private fun enqueueDownload(response: WebResponse) {
+        runCatching { response.body?.close() }
+        val url = response.uri
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+
+        val contentDisposition = response.headers["content-disposition"]
+        val mimeType = response.headers["content-type"]?.substringBefore(";")?.trim()
+        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+
+        runCatching {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(url))
+                .setTitle(fileName)
+                .setDescription("Downloading via Kestrel")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            if (!mimeType.isNullOrBlank()) {
+                req.setMimeType(mimeType)
+            }
+            dm.enqueue(req)
+            Toast.makeText(context, "Downloading $fileName", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(context, "Download failed: ${err.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun attachDelegates(tab: BrowserTab, session: GeckoSession) {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
@@ -290,6 +397,9 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.progress = 100
+                if (success && !tab.isPrivate) {
+                    dataStore.recordHistory(tab.url, tab.title)
+                }
                 persistNormalTabs()
             }
 
@@ -303,7 +413,58 @@ class TabManager(
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (!title.isNullOrBlank()) tab.title = title
+                if (!title.isNullOrBlank()) {
+                    tab.title = title
+                    if (!tab.isPrivate) {
+                        dataStore.recordHistory(tab.url, title)
+                    }
+                }
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                if (tab.id == activeTabId) {
+                    isFullscreen = fullScreen
+                }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                enqueueDownload(response)
+            }
+        }
+
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                if (permissions.isNullOrEmpty()) {
+                    callback.grant()
+                    return
+                }
+                onRequestAndroidPermissions(permissions, callback)
+            }
+
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val host = runCatching { Uri.parse(perm.uri).host ?: perm.uri }.getOrDefault(perm.uri)
+                val label = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "location"
+                    GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications"
+                    GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "persistent storage"
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> "autoplay media"
+                    else -> "site permission"
+                }
+                // Auto-deny intrusive notifications & autoplay by default (LibreWolf stance)
+                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+                val result = GeckoResult<Int>()
+                pendingPermission = PendingPermissionRequest(host = host, label = label, result = result)
+                return result
             }
         }
 
@@ -339,7 +500,6 @@ class TabManager(
                 )
                 attachDelegates(childTab, childSession)
                 childTab.session = childSession
-                // Post selection to avoid racing GeckoView's own session display acquisition.
                 mainHandler.post {
                     if (tabs.any { it.id == childTab.id }) {
                         childTab.lastActiveAt = System.nanoTime()
@@ -383,13 +543,13 @@ class TabManager(
     companion object {
         const val MAX_LIVE_SESSIONS = 2
 
-        fun resolveUrlOrSearch(input: String): String {
+        fun resolveUrlOrSearch(input: String, searchTemplate: String): String {
             return when {
                 input.startsWith("http://") ||
                     input.startsWith("https://") ||
                     input.startsWith("about:") -> input
                 input.contains(".") && !input.contains(" ") -> "https://$input"
-                else -> PrivacyConfig.DEFAULT_SEARCH_TEMPLATE.replace(
+                else -> searchTemplate.replace(
                     "%s",
                     URLEncoder.encode(input, "UTF-8")
                 )

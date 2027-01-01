@@ -6,21 +6,29 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.zayan64.kestrel.data.TabSnapshotStore
 import io.github.zayan64.kestrel.engine.TabManager
 import io.github.zayan64.kestrel.ui.BrowserScreen
+import org.mozilla.geckoview.GeckoSession
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var tabManager: TabManager
+    private var pendingAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -32,28 +40,58 @@ class MainActivity : ComponentActivity() {
         val app = application as KestrelApp
         val runtime = app.getOrCreateRuntime()
         val snapshotStore = TabSnapshotStore(applicationContext)
-        tabManager = TabManager(runtime, snapshotStore)
+        tabManager = TabManager(
+            context = applicationContext,
+            runtime = runtime,
+            snapshotStore = snapshotStore,
+            dataStore = app.dataStore,
+            onRequestAndroidPermissions = { permissions, callback ->
+                pendingAndroidPermCallback = callback
+                androidPermLauncherRef?.invoke(permissions)
+            }
+        )
         tabManager.restoreOrInit(intent?.dataString)
 
         setContent {
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                val allGranted = results.values.all { it }
+                val cb = pendingAndroidPermCallback
+                pendingAndroidPermCallback = null
+                if (allGranted) cb?.grant() else cb?.reject()
+            }
+
+            LaunchedEffect(permissionLauncher) {
+                androidPermLauncherRef = { perms -> permissionLauncher.launch(perms) }
+            }
+
+            LaunchedEffect(tabManager.isFullscreen) {
+                applyFullscreenSystemBars(tabManager.isFullscreen)
+            }
+
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val activeTab = tabManager.activeTab
                 var lastCrashText by remember { mutableStateOf(app.readLastCrash()) }
 
                 BackHandler(
-                    enabled = activeTab != null &&
-                        (activeTab.canGoBack || !activeTab.isNewTab || tabManager.tabs.size > 1)
+                    enabled = tabManager.isFullscreen ||
+                        tabManager.isFindVisible ||
+                        (activeTab != null && (activeTab.canGoBack || !activeTab.isNewTab || tabManager.tabs.size > 1))
                 ) {
-                    val tab = tabManager.activeTab ?: return@BackHandler
+                    val tab = tabManager.activeTab
                     when {
-                        tab.canGoBack -> tab.session?.goBack()
-                        !tab.isNewTab -> tabManager.goHome(tab)
-                        tabManager.tabs.size > 1 -> tabManager.closeTab(tab.id)
+                        tabManager.isFullscreen -> tab?.session?.takeIf { it.isOpen }?.exitFullScreen()
+                        tabManager.isFindVisible -> tabManager.closeFind()
+                        tab?.canGoBack == true -> tab.session?.goBack()
+                        tab != null && !tab.isNewTab -> tabManager.goHome(tab)
+                        tab != null && tabManager.tabs.size > 1 -> tabManager.closeTab(tab.id)
                     }
                 }
 
                 if (activeTab != null) {
                     BrowserScreen(
+                        app = app,
                         tabManager = tabManager,
                         activeTab = activeTab,
                         lastCrashLog = lastCrashText,
@@ -64,6 +102,17 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun applyFullscreenSystemBars(fullscreen: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -79,11 +128,17 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        androidPermLauncherRef = null
+        pendingAndroidPermCallback = null
         if (isFinishing) {
             tabManager.releaseAllSessions()
         } else {
             tabManager.persistNormalTabs()
         }
         super.onDestroy()
+    }
+
+    companion object {
+        private var androidPermLauncherRef: ((Array<String>) -> Unit)? = null
     }
 }

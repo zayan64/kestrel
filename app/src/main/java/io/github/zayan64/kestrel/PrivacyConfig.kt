@@ -1,18 +1,37 @@
 package io.github.zayan64.kestrel
 
+import android.content.Context
+import io.github.zayan64.kestrel.data.BrowserSettings
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSessionSettings
+import java.io.File
 
 /**
- * LibreWolf-inspired privacy defaults for GeckoView.
+ * LibreWolf-inspired privacy defaults + Gecko runtime preferences YAML.
  */
 object PrivacyConfig {
 
-    const val DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q=%s"
     const val NEW_TAB_URL = "kestrel://newtab"
+    const val UBLOCK_AMO_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
 
-    fun buildRuntimeSettings(): GeckoRuntimeSettings {
+    fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): File {
+        val configFile = File(context.filesDir, "geckoview-config.yaml")
+        val yaml = buildString {
+            appendLine("prefs:")
+            appendLine("  media.peerconnection.ice.default_address_only: ${settings.webrtcHardening}")
+            appendLine("  media.peerconnection.ice.no_host: ${settings.webrtcHardening}")
+            appendLine("  dom.security.https_only_mode: ${settings.httpsOnly}")
+            appendLine("  apz.overscroll.enabled: ${settings.smoothScroll}")
+            appendLine("  general.smoothScroll: ${settings.smoothScroll}")
+        }
+        runCatching { configFile.writeText(yaml, Charsets.UTF_8) }
+        return configFile
+    }
+
+    fun buildRuntimeSettings(context: Context, settings: BrowserSettings): GeckoRuntimeSettings {
+        val configFile = writeRuntimeConfigYaml(context, settings)
+
         val contentBlocking = ContentBlocking.Settings.Builder()
             .antiTracking(
                 ContentBlocking.AntiTracking.DEFAULT or
@@ -28,6 +47,7 @@ object PrivacyConfig {
             .build()
 
         return GeckoRuntimeSettings.Builder()
+            .configFilePath(configFile.absolutePath)
             .contentBlocking(contentBlocking)
             .aboutConfigEnabled(false)
             .remoteDebuggingEnabled(false)
