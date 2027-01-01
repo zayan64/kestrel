@@ -1,6 +1,8 @@
 package io.github.zayan64.kestrel.engine
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,9 +37,13 @@ class BrowserTab(
     var desktopMode by mutableStateOf(initialDesktopMode)
     var isSecure by mutableStateOf(false)
     var session: GeckoSession? by mutableStateOf(null)
+    var lastActiveAt: Long = System.nanoTime()
 
     val isNewTab: Boolean
         get() = url == PrivacyConfig.NEW_TAB_URL || url.isBlank()
+
+    val isLive: Boolean
+        get() = session?.isOpen == true
 
     val displayHost: String
         get() {
@@ -59,6 +65,8 @@ class TabManager(
     private val runtime: GeckoRuntime,
     private val snapshotStore: TabSnapshotStore
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     val tabs = mutableStateListOf<BrowserTab>()
     var activeTabId by mutableStateOf<String?>(null)
         private set
@@ -113,10 +121,12 @@ class TabManager(
 
     fun selectTab(tabId: String) {
         val target = tabs.firstOrNull { it.id == tabId } ?: return
+        target.lastActiveAt = System.nanoTime()
         activeTabId = target.id
         if (!target.isNewTab) {
             ensureSession(target)
         }
+        trimLiveSessions(exceptTabId = target.id)
         persistNormalTabs()
     }
 
@@ -124,8 +134,7 @@ class TabManager(
         val index = tabs.indexOfFirst { it.id == tabId }
         if (index == -1) return
         val removed = tabs.removeAt(index)
-        removed.session?.close()
-        removed.session = null
+        closeSessionSafely(removed)
 
         if (tabs.isEmpty()) {
             openTab(url = PrivacyConfig.NEW_TAB_URL, isPrivate = false, select = true)
@@ -143,8 +152,7 @@ class TabManager(
         if (toRemove.isEmpty()) return
         val wasActivePrivate = activeTab?.isPrivate == true
         toRemove.forEach { tab ->
-            tab.session?.close()
-            tab.session = null
+            closeSessionSafely(tab)
             tabs.remove(tab)
         }
         clearAllSiteData()
@@ -166,7 +174,9 @@ class TabManager(
     }
 
     fun ensureSession(tab: BrowserTab, loadInitial: Boolean = true): GeckoSession {
-        tab.session?.let { return it }
+        tab.session?.takeIf { it.isOpen }?.let { return it }
+        closeSessionSafely(tab)
+
         val newSession = GeckoSession(
             PrivacyConfig.buildSessionSettings(
                 isPrivate = tab.isPrivate,
@@ -176,9 +186,12 @@ class TabManager(
         attachDelegates(tab, newSession)
         newSession.open(runtime)
         tab.session = newSession
+        tab.lastActiveAt = System.nanoTime()
+
         if (loadInitial && !tab.isNewTab) {
             newSession.loadUri(tab.url)
         }
+        trimLiveSessions(exceptTabId = tab.id)
         return newSession
     }
 
@@ -189,23 +202,26 @@ class TabManager(
         tab.url = target
         tab.title = ""
         tab.progress = 5
+        tab.lastActiveAt = System.nanoTime()
         val session = ensureSession(tab, loadInitial = false)
         session.loadUri(target)
         persistNormalTabs()
     }
 
     fun goHome(tab: BrowserTab) {
-        tab.session?.stop()
+        tab.session?.takeIf { it.isOpen }?.stop()
         tab.url = PrivacyConfig.NEW_TAB_URL
         tab.title = ""
         tab.progress = 0
         tab.isSecure = false
+        tab.canGoBack = false
+        tab.canGoForward = false
         persistNormalTabs()
     }
 
     fun toggleDesktopMode(tab: BrowserTab) {
         tab.desktopMode = !tab.desktopMode
-        val session = tab.session ?: return
+        val session = tab.session?.takeIf { it.isOpen } ?: return
         session.settings.userAgentMode = if (tab.desktopMode) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         } else {
@@ -231,17 +247,40 @@ class TabManager(
 
     fun releaseAllSessions() {
         persistNormalTabs()
-        tabs.forEach { tab ->
-            tab.session?.close()
-            tab.session = null
+        tabs.forEach { closeSessionSafely(it) }
+    }
+
+    /**
+     * Hibernates least-recently-used background tabs beyond MAX_LIVE_SESSIONS
+     * to keep RAM tight on 4 GB devices.
+     */
+    private fun trimLiveSessions(exceptTabId: String) {
+        val liveBackground = tabs
+            .filter { it.id != exceptTabId && it.session?.isOpen == true }
+            .sortedBy { it.lastActiveAt }
+
+        val allowedBackground = (MAX_LIVE_SESSIONS - 1).coerceAtLeast(0)
+        val excess = liveBackground.size - allowedBackground
+        if (excess > 0) {
+            liveBackground.take(excess).forEach { closeSessionSafely(it) }
+        }
+    }
+
+    private fun closeSessionSafely(tab: BrowserTab) {
+        val s = tab.session ?: return
+        tab.session = null
+        runCatching {
+            if (s.isOpen) s.close()
         }
     }
 
     private fun attachDelegates(tab: BrowserTab, session: GeckoSession) {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                tab.url = url
-                tab.isSecure = url.startsWith("https://")
+                if (!url.startsWith("data:text/html")) {
+                    tab.url = url
+                    tab.isSecure = url.startsWith("https://")
+                }
                 tab.progress = 10
             }
 
@@ -292,9 +331,23 @@ class TabManager(
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
                 val childTab = BrowserTab(isPrivate = tab.isPrivate, initialUrl = uri)
                 tabs.add(childTab)
-                val childSession = ensureSession(childTab, loadInitial = false)
-                activeTabId = childTab.id
-                persistNormalTabs()
+                val childSession = GeckoSession(
+                    PrivacyConfig.buildSessionSettings(
+                        isPrivate = childTab.isPrivate,
+                        desktopMode = childTab.desktopMode
+                    )
+                )
+                attachDelegates(childTab, childSession)
+                childTab.session = childSession
+                // Post selection to avoid racing GeckoView's own session display acquisition.
+                mainHandler.post {
+                    if (tabs.any { it.id == childTab.id }) {
+                        childTab.lastActiveAt = System.nanoTime()
+                        activeTabId = childTab.id
+                        trimLiveSessions(exceptTabId = childTab.id)
+                        persistNormalTabs()
+                    }
+                }
                 return GeckoResult.fromValue(childSession)
             }
 
@@ -314,19 +367,22 @@ class TabManager(
                     append("p{margin:0 0 12px;color:#94A3B8;font-size:14px;word-break:break-all}")
                     append("code{color:#CBD5E1;background:#0F172A;padding:2px 6px;border-radius:6px}")
                     append("</style></head><body><div class='card'>")
-                    append("<h2>Couldn't load page</h2>")
+                    append("<h2>Could not load page</h2>")
                     append("<p>").append(safeUri).append("</p>")
                     append("<p>Error code: <code>").append(error.code).append("</code> (category ").append(error.category).append(")</p>")
                     append("<p>Check your connection or tap Reload in the menu.</p>")
                     append("</div></body></html>")
                 }
-                val dataUri = "data:text/html;charset=utf-8," + URLEncoder.encode(html, "UTF-8").replace("+", "%20")
+                val dataUri = "data:text/html;charset=utf-8," +
+                    URLEncoder.encode(html, "UTF-8").replace("+", "%20")
                 return GeckoResult.fromValue(dataUri)
             }
         }
     }
 
     companion object {
+        const val MAX_LIVE_SESSIONS = 2
+
         fun resolveUrlOrSearch(input: String): String {
             return when {
                 input.startsWith("http://") ||

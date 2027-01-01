@@ -5,13 +5,12 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSessionSettings
 
 /**
- * Centralized LibreWolf-inspired privacy defaults for GeckoView.
+ * LibreWolf-inspired privacy defaults for GeckoView.
  */
 object PrivacyConfig {
 
     const val DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q=%s"
     const val NEW_TAB_URL = "kestrel://newtab"
-    const val HOME_URL = NEW_TAB_URL
 
     fun buildRuntimeSettings(): GeckoRuntimeSettings {
         val contentBlocking = ContentBlocking.Settings.Builder()
@@ -30,7 +29,7 @@ object PrivacyConfig {
 
         return GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlocking)
-            .aboutConfigEnabled(true)
+            .aboutConfigEnabled(false)
             .remoteDebuggingEnabled(false)
             .consoleOutput(false)
             .javaScriptEnabled(true)

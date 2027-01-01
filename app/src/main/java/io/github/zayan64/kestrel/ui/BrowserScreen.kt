@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -26,14 +27,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -45,6 +49,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +80,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +115,9 @@ private val QUICK_LINKS = listOf(
 @Composable
 fun BrowserScreen(
     tabManager: TabManager,
-    activeTab: BrowserTab
+    activeTab: BrowserTab,
+    lastCrashLog: String? = null,
+    onClearCrashLog: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -117,6 +126,7 @@ fun BrowserScreen(
     var showTabsSheet by remember { mutableStateOf(false) }
     var showShieldSheet by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showCrashDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeTab.url, isBarFocused) {
         if (!isBarFocused) {
@@ -126,6 +136,13 @@ fun BrowserScreen(
 
     val accent = if (activeTab.isPrivate) AccentPrivate else AccentBlue
     val tabCount = tabManager.tabs.size
+    val activeSession = if (activeTab.isNewTab) null else activeTab.session?.takeIf { it.isOpen }
+
+    LaunchedEffect(activeTab.id, activeTab.isNewTab) {
+        if (!activeTab.isNewTab && activeTab.session?.isOpen != true) {
+            tabManager.ensureSession(activeTab)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -141,6 +158,43 @@ fun BrowserScreen(
                 .fillMaxWidth()
                 .background(BgDeep)
         ) {
+            // Single persistent GeckoView — never destroyed/recreated on Start Page or tab switches.
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    GeckoView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+                        coverUntilFirstPaint(0xFF0B111A.toInt())
+                    }
+                },
+                update = { view ->
+                    if (activeTab.isNewTab || activeSession == null) {
+                        view.visibility = View.INVISIBLE
+                        if (view.session != null) {
+                            view.releaseSession()
+                        }
+                    } else {
+                        view.visibility = View.VISIBLE
+                        if (view.session !== activeSession && activeSession.isOpen) {
+                            if (view.session != null) {
+                                view.releaseSession()
+                            }
+                            view.coverUntilFirstPaint(0xFF0B111A.toInt())
+                            view.setSession(activeSession)
+                        }
+                    }
+                },
+                onRelease = { view ->
+                    if (view.session != null) {
+                        view.releaseSession()
+                    }
+                }
+            )
+
             if (activeTab.isNewTab) {
                 StartPage(
                     isPrivate = activeTab.isPrivate,
@@ -150,36 +204,10 @@ fun BrowserScreen(
                         tabManager.navigate(activeTab, query)
                     }
                 )
-            } else {
-                val activeSession = remember(activeTab.id) {
-                    tabManager.ensureSession(activeTab)
-                }
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        GeckoView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            // TextureView avoids blank white SurfaceView Z-order issues inside Compose
-                            setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
-                            coverUntilFirstPaint(0xFF0B111A.toInt())
-                            setSession(activeSession)
-                        }
-                    },
-                    update = { view ->
-                        if (view.session != activeSession) {
-                            view.releaseSession()
-                            view.coverUntilFirstPaint(0xFF0B111A.toInt())
-                            view.setSession(activeSession)
-                        }
-                    }
-                )
             }
         }
 
-        // Sleek bottom browser chrome
+        // Bottom browser chrome
         Surface(
             color = BarBg,
             tonalElevation = 0.dp,
@@ -367,7 +395,7 @@ fun BrowserScreen(
                                     },
                                     onClick = {
                                         showMenu = false
-                                        val s = activeTab.session ?: return@DropdownMenuItem
+                                        val s = activeTab.session?.takeIf { it.isOpen } ?: return@DropdownMenuItem
                                         if (activeTab.progress in 1..99) s.stop() else s.reload()
                                     }
                                 )
@@ -383,15 +411,7 @@ fun BrowserScreen(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Home") },
-                                leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
-                                onClick = {
-                                    showMenu = false
-                                    tabManager.goHome(activeTab)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("New tab") },
+                                text = { Text("New Tab") },
                                 leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -399,7 +419,7 @@ fun BrowserScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("New private tab") },
+                                text = { Text("New Private Tab") },
                                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
@@ -408,7 +428,15 @@ fun BrowserScreen(
                             )
                             if (!activeTab.isNewTab) {
                                 DropdownMenuItem(
-                                    text = { Text(if (activeTab.desktopMode) "Mobile site" else "Desktop site") },
+                                    text = { Text("Home") },
+                                    leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        tabManager.goHome(activeTab)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (activeTab.desktopMode) "Mobile Site" else "Desktop Site") },
                                     leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
@@ -416,13 +444,11 @@ fun BrowserScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Copy link") },
+                                    text = { Text("Copy URL") },
                                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("URL", activeTab.url))
-                                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                        copyText(context, "URL", activeTab.url)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -430,22 +456,31 @@ fun BrowserScreen(
                                     leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
-                                        val send = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, activeTab.url)
-                                        }
-                                        context.startActivity(Intent.createChooser(send, "Share link"))
+                                        shareUrl(context, activeTab.url)
                                     }
                                 )
                             }
+                            HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("Close tab") },
-                                leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                text = { Text("Clear Site Data") },
+                                leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
-                                    tabManager.closeTab(activeTab.id)
+                                    tabManager.clearAllSiteData()
+                                    activeTab.session?.takeIf { it.isOpen }?.reload()
+                                    Toast.makeText(context, "Cookies & site data cleared", Toast.LENGTH_SHORT).show()
                                 }
                             )
+                            if (!lastCrashLog.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("View Last Crash Log") },
+                                    leadingIcon = { Icon(Icons.Default.BugReport, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        showCrashDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -455,28 +490,54 @@ fun BrowserScreen(
 
     if (showTabsSheet) {
         TabsSheet(
-            normalTabs = tabManager.normalTabs,
-            privateTabs = tabManager.privateTabs,
-            activeTabId = activeTab.id,
-            initialShowPrivate = activeTab.isPrivate,
-            onDismiss = { showTabsSheet = false },
-            onSelectTab = { tabManager.selectTab(it) },
-            onCloseTab = { tabManager.closeTab(it) },
-            onNewTab = { isPrivate -> tabManager.openTab(isPrivate = isPrivate, select = true) },
-            onCloseAllPrivate = { tabManager.closeAllPrivateTabs() }
+            tabManager = tabManager,
+            onDismiss = { showTabsSheet = false }
         )
     }
 
     if (showShieldSheet) {
-        ShieldSheet(
+        ShieldBottomSheet(
             tab = activeTab,
             accent = accent,
-            onDismiss = { showShieldSheet = false },
             onClearAndReload = {
                 tabManager.clearAllSiteData()
-                activeTab.session?.reload()
-                showShieldSheet = false
+                activeTab.session?.takeIf { it.isOpen }?.reload()
                 Toast.makeText(context, "Site data cleared", Toast.LENGTH_SHORT).show()
+                showShieldSheet = false
+            },
+            onDismiss = { showShieldSheet = false }
+        )
+    }
+
+    if (showCrashDialog && !lastCrashLog.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            title = { Text("Last Crash Log") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = lastCrashLog,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    copyText(context, "Kestrel Crash Log", lastCrashLog)
+                    showCrashDialog = false
+                }) { Text("Copy") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onClearCrashLog()
+                    showCrashDialog = false
+                }) { Text("Clear") }
             }
         )
     }
@@ -502,34 +563,40 @@ private fun StartPage(
         Image(
             painter = painterResource(id = R.drawable.ic_launcher_foreground),
             contentDescription = "Kestrel",
-            modifier = Modifier.size(96.dp)
+            modifier = Modifier.size(92.dp)
         )
+        Spacer(Modifier.height(6.dp))
         Text(
             text = if (isPrivate) "Kestrel Private" else "Kestrel",
-            color = TextPrimary,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = if (isPrivate) "Nothing saved to disk" else "Strict tracking protection active",
-            color = TextMuted,
-            fontSize = 13.sp
+            text = if (isPrivate) {
+                "Strict protection • Session wiped on close"
+            } else {
+                "Strict tracking protection • First-party cookie isolation"
+            },
+            fontSize = 12.sp,
+            color = TextMuted
         )
+
         Spacer(Modifier.height(28.dp))
 
         Surface(
             color = PillBg,
             shape = RoundedCornerShape(28.dp),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .height(52.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -538,11 +605,11 @@ private fun StartPage(
                     tint = accent,
                     modifier = Modifier.size(20.dp)
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            text = if (isPrivate) "Search privately..." else "Search or type a URL",
+                            text = if (isPrivate) "Search privately with DuckDuckGo..." else "Search or enter URL...",
                             color = TextMuted,
                             fontSize = 15.sp
                         )
@@ -553,11 +620,23 @@ private fun StartPage(
                         singleLine = true,
                         textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
                         cursorBrush = SolidColor(accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onGo = { if (query.isNotBlank()) onSearchOrOpen(query) }
+                            onSearch = {
+                                if (query.isNotBlank()) onSearchOrOpen(query)
+                            }
                         ),
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear",
+                        tint = TextMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { query = "" }
                     )
                 }
             }
@@ -566,7 +645,7 @@ private fun StartPage(
         Spacer(Modifier.height(24.dp))
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -582,6 +661,8 @@ private fun StartPage(
                         color = TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }
@@ -592,11 +673,11 @@ private fun StartPage(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShieldSheet(
+private fun ShieldBottomSheet(
     tab: BrowserTab,
     accent: Color,
-    onDismiss: () -> Unit,
-    onClearAndReload: () -> Unit
+    onClearAndReload: () -> Unit,
+    onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -612,7 +693,7 @@ private fun ShieldSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (tab.isPrivate) Icons.Default.Lock else Icons.Default.Shield,
+                    imageVector = Icons.Default.Shield,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(24.dp)
@@ -620,44 +701,40 @@ private fun ShieldSheet(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = if (tab.isNewTab) "Kestrel Privacy Shield" else tab.displayHost,
+                        text = "Kestrel Shield",
                         color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp
                     )
                     Text(
-                        text = if (tab.isNewTab) "Ready to protect" else if (tab.isSecure) "HTTPS connection" else "Unencrypted / internal page",
+                        text = if (tab.isNewTab) "New Tab" else tab.displayHost,
                         color = TextMuted,
                         fontSize = 12.sp
                     )
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            ShieldRow("Enhanced Tracking Protection", "Strict")
+            ShieldRow("Cookie Isolation (dFPI)", "Active")
+            ShieldRow("Global Privacy Control (GPC)", "On")
+            ShieldRow("Fingerprinting & Cryptomining", "Blocked")
+            ShieldRow("Connection", if (tab.isNewTab) "Local" else if (tab.isSecure) "HTTPS" else "HTTP")
 
             Spacer(Modifier.height(16.dp))
-            ShieldRow("Tracking protection", "Strict (Ads, Fingerprinting, Miners, Email)")
-            ShieldRow("Cookie isolation", "First-party isolated (dFPI)")
-            ShieldRow("Global Privacy Control", "Enabled")
-            ShieldRow("Telemetry & Play Services", "None")
-            Spacer(Modifier.height(18.dp))
-
             Button(
                 onClick = onClearAndReload,
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = BgDeep),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Clear cookies & reload", fontWeight = FontWeight.SemiBold)
+                Text("Clear Cookies & Site Data", fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
 @Composable
-private fun ShieldRow(label: String, value: String) {
+private fun ShieldRow(label: String, status: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -665,6 +742,20 @@ private fun ShieldRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(text = label, color = TextPrimary, fontSize = 14.sp)
-        Text(text = value, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = status, color = AccentBlue, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+private fun copyText(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+}
+
+private fun shareUrl(context: Context, url: String) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, url)
+    }
+    context.startActivity(Intent.createChooser(sendIntent, "Share link"))
 }
