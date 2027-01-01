@@ -223,7 +223,8 @@ class TabManager(
             PrivacyConfig.buildSessionSettings(
                 isPrivate = tab.isPrivate,
                 desktopMode = tab.desktopMode,
-                trackingProtection = !dataStore.isHostExempt(tab.displayHost)
+                trackingProtection = !dataStore.isHostExempt(tab.displayHost),
+                allowJavascript = !dataStore.isJsDisabled(tab.displayHost)
             )
         )
         attachDelegates(tab, newSession)
@@ -286,6 +287,16 @@ class TabManager(
             s.reload()
         }
         return nowExempt
+    }
+
+    fun toggleSiteJavaScript(tab: BrowserTab): Boolean {
+        val host = tab.displayHost
+        val nowDisabled = dataStore.toggleJsDisabled(host)
+        tab.session?.takeIf { it.isOpen }?.let { s ->
+            s.settings.allowJavascript = !nowDisabled
+            s.reload()
+        }
+        return nowDisabled
     }
 
     // Find in page

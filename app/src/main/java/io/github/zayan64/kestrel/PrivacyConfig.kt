@@ -2,6 +2,7 @@ package io.github.zayan64.kestrel
 
 import android.content.Context
 import io.github.zayan64.kestrel.data.BrowserSettings
+import io.github.zayan64.kestrel.data.DohProvider
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -15,11 +16,18 @@ object PrivacyConfig {
     const val NEW_TAB_URL = "kestrel://newtab"
     const val UBLOCK_AMO_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
 
+    fun resolveDohUri(settings: BrowserSettings): String? = when (settings.dohProvider) {
+        DohProvider.OFF -> null
+        DohProvider.CUSTOM -> settings.customDohUri.trim().takeIf { it.startsWith("https://") }
+        else -> settings.dohProvider.uri
+    }
+
     fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): File {
         val configFile = File(context.filesDir, "geckoview-config.yaml")
-        val dohUri = settings.dohProvider.uri
+        val dohUri = resolveDohUri(settings)
         val yaml = buildString {
             appendLine("prefs:")
+            appendLine("  media.peerconnection.enabled: ${!settings.disableWebRtc}")
             appendLine("  media.peerconnection.ice.default_address_only: ${settings.webrtcHardening}")
             appendLine("  media.peerconnection.ice.no_host: ${settings.webrtcHardening}")
             appendLine("  dom.security.https_only_mode: ${settings.httpsOnly}")
@@ -27,8 +35,9 @@ object PrivacyConfig {
             appendLine("  apz.overscroll.enabled: ${settings.smoothScroll}")
             appendLine("  general.smoothScroll: ${settings.smoothScroll}")
             if (dohUri != null) {
+                val safeUri = dohUri.replace("\"", "")
                 appendLine("  network.trr.mode: 2")
-                appendLine("  network.trr.uri: \"$dohUri\"")
+                appendLine("  network.trr.uri: \"$safeUri\"")
             } else {
                 appendLine("  network.trr.mode: 0")
             }
@@ -71,7 +80,8 @@ object PrivacyConfig {
     fun buildSessionSettings(
         isPrivate: Boolean,
         desktopMode: Boolean = false,
-        trackingProtection: Boolean = true
+        trackingProtection: Boolean = true,
+        allowJavascript: Boolean = true
     ): GeckoSessionSettings {
         val uaMode = if (desktopMode) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -82,6 +92,7 @@ object PrivacyConfig {
             .usePrivateMode(isPrivate)
             .userAgentMode(uaMode)
             .useTrackingProtection(trackingProtection)
+            .allowJavascript(allowJavascript)
             .build()
     }
 }

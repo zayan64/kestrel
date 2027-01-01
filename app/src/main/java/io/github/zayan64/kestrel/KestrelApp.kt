@@ -83,20 +83,61 @@ class KestrelApp : Application() {
 
     fun installUBlockOrigin(onComplete: (String) -> Unit) {
         val rt = getOrCreateRuntime()
-        rt.webExtensionController.install(PrivacyConfig.UBLOCK_AMO_URL)
-            .accept(
-                { ext ->
-                    if (ext != null) {
-                        dataStore.updateSettings { it.copy(ublockInstalled = true) }
-                        onComplete("uBlock Origin installed & active")
-                    } else {
-                        onComplete("uBlock Origin installation cancelled")
-                    }
-                },
-                { err ->
-                    onComplete("uBlock Origin failed: ${err?.message ?: "unknown error"}")
+        val controller = rt.webExtensionController
+        controller.list().accept(
+            { list ->
+                val existing = list?.firstOrNull {
+                    it.id.contains("uBlock", ignoreCase = true) ||
+                        it.metaData?.name?.contains("uBlock", ignoreCase = true) == true
                 }
-            )
+                if (existing != null) {
+                    controller.setAllowedInPrivateBrowsing(existing, true)
+                    dataStore.updateSettings { it.copy(ublockInstalled = true) }
+                    onComplete("uBlock Origin already active (${existing.metaData?.version ?: "installed"})")
+                    return@accept
+                }
+                controller.install(PrivacyConfig.UBLOCK_AMO_URL).accept(
+                    { ext ->
+                        if (ext != null) {
+                            controller.setAllowedInPrivateBrowsing(ext, true)
+                            dataStore.updateSettings { it.copy(ublockInstalled = true) }
+                            onComplete("uBlock Origin installed & active")
+                        } else {
+                            onComplete("uBlock Origin install returned null")
+                        }
+                    },
+                    { err ->
+                        onComplete(formatInstallError(err))
+                    }
+                )
+            },
+            { _ ->
+                controller.install(PrivacyConfig.UBLOCK_AMO_URL).accept(
+                    { ext ->
+                        if (ext != null) {
+                            controller.setAllowedInPrivateBrowsing(ext, true)
+                            dataStore.updateSettings { it.copy(ublockInstalled = true) }
+                            onComplete("uBlock Origin installed & active")
+                        } else {
+                            onComplete("uBlock Origin install returned null")
+                        }
+                    },
+                    { err ->
+                        onComplete(formatInstallError(err))
+                    }
+                )
+            }
+        )
+    }
+
+    private fun formatInstallError(err: Throwable?): String {
+        if (err == null) return "uBlock Origin failed: null error"
+        return if (err is WebExtension.InstallException) {
+            val detail = err.message?.takeIf { it.isNotBlank() } ?: err.toString()
+            "uBlock error code ${err.code}: $detail"
+        } else {
+            "uBlock ${err.javaClass.simpleName}: ${err.message ?: "no message"}"
+        }
     }
 
     fun readLastCrash(): String? {

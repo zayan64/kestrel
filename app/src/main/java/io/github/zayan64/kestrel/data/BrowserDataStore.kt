@@ -27,7 +27,8 @@ enum class DohProvider(val label: String, val uri: String?) {
     OFF("System", null),
     QUAD9("Quad9", "https://dns.quad9.net/dns-query"),
     MULLVAD("Mullvad", "https://dns.mullvad.net/dns-query"),
-    CLOUDFLARE("Cloudflare", "https://mozilla.cloudflare-dns.com/dns-query");
+    CLOUDFLARE("Cloudflare", "https://mozilla.cloudflare-dns.com/dns-query"),
+    CUSTOM("Custom", null);
 
     companion object {
         fun fromName(name: String?): DohProvider =
@@ -53,8 +54,10 @@ data class HistoryEntry(
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val dohProvider: DohProvider = DohProvider.OFF,
+    val customDohUri: String = "",
     val httpsOnly: Boolean = false,
     val webrtcHardening: Boolean = true,
+    val disableWebRtc: Boolean = false,
     val stripTrackingParams: Boolean = true,
     val resistFingerprinting: Boolean = false,
     val clearOnExit: Boolean = false,
@@ -72,6 +75,7 @@ class BrowserDataStore(context: Context) {
     val bookmarks = mutableStateListOf<BookmarkEntry>()
     val history = mutableStateListOf<HistoryEntry>()
     val exemptHosts = mutableStateListOf<String>()
+    val jsDisabledHosts = mutableStateListOf<String>()
     var settings by mutableStateOf(BrowserSettings())
         private set
 
@@ -126,6 +130,25 @@ class BrowserDataStore(context: Context) {
         }
         saveAsync()
         return nowExempt
+    }
+
+    fun isJsDisabled(host: String): Boolean {
+        val clean = host.lowercase().removePrefix("www.")
+        return clean.isNotBlank() && jsDisabledHosts.contains(clean)
+    }
+
+    fun toggleJsDisabled(host: String): Boolean {
+        val clean = host.lowercase().removePrefix("www.")
+        if (clean.isBlank()) return false
+        val nowDisabled = if (jsDisabledHosts.contains(clean)) {
+            jsDisabledHosts.remove(clean)
+            false
+        } else {
+            jsDisabledHosts.add(clean)
+            true
+        }
+        saveAsync()
+        return nowDisabled
     }
 
     fun recordHistory(url: String, title: String) {
@@ -202,8 +225,10 @@ class BrowserDataStore(context: Context) {
                 settings = BrowserSettings(
                     searchEngine = SearchEngine.fromName(s.optString("searchEngine", "")),
                     dohProvider = DohProvider.fromName(s.optString("dohProvider", "")),
+                    customDohUri = s.optString("customDohUri", ""),
                     httpsOnly = s.optBoolean("httpsOnly", false),
                     webrtcHardening = s.optBoolean("webrtcHardening", true),
+                    disableWebRtc = s.optBoolean("disableWebRtc", false),
                     stripTrackingParams = s.optBoolean("stripTrackingParams", true),
                     resistFingerprinting = s.optBoolean("resistFingerprinting", false),
                     clearOnExit = s.optBoolean("clearOnExit", false),
@@ -250,6 +275,13 @@ class BrowserDataStore(context: Context) {
                     if (h.isNotBlank()) exemptHosts.add(h)
                 }
             }
+            jsDisabledHosts.clear()
+            root.optJSONArray("jsDisabledHosts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val h = arr.optString(i, "").trim().lowercase()
+                    if (h.isNotBlank()) jsDisabledHosts.add(h)
+                }
+            }
         }
     }
 
@@ -257,6 +289,7 @@ class BrowserDataStore(context: Context) {
         val bmSnap = bookmarks.toList()
         val hiSnap = history.toList()
         val exSnap = exemptHosts.toList()
+        val jsSnap = jsDisabledHosts.toList()
         val stSnap = settings
         io.execute {
             runCatching {
@@ -266,8 +299,10 @@ class BrowserDataStore(context: Context) {
                     JSONObject()
                         .put("searchEngine", stSnap.searchEngine.name)
                         .put("dohProvider", stSnap.dohProvider.name)
+                        .put("customDohUri", stSnap.customDohUri)
                         .put("httpsOnly", stSnap.httpsOnly)
                         .put("webrtcHardening", stSnap.webrtcHardening)
+                        .put("disableWebRtc", stSnap.disableWebRtc)
                         .put("stripTrackingParams", stSnap.stripTrackingParams)
                         .put("resistFingerprinting", stSnap.resistFingerprinting)
                         .put("clearOnExit", stSnap.clearOnExit)
@@ -300,6 +335,9 @@ class BrowserDataStore(context: Context) {
                 val exArr = JSONArray()
                 for (h in exSnap) exArr.put(h)
                 root.put("exemptHosts", exArr)
+                val jsArr = JSONArray()
+                for (h in jsSnap) jsArr.put(h)
+                root.put("jsDisabledHosts", jsArr)
 
                 tmpFile.writeText(root.toString(), Charsets.UTF_8)
                 if (!tmpFile.renameTo(file)) {

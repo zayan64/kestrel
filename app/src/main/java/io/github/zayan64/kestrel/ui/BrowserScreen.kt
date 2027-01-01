@@ -199,20 +199,21 @@ fun BrowserScreen(
                     }
                 },
                 update = { view ->
-                    if (activeTab.isNewTab || activeSession == null) {
-                        view.visibility = View.INVISIBLE
+                    val shouldShow = !activeTab.isNewTab && activeSession != null
+                    val targetVis = if (shouldShow) View.VISIBLE else View.INVISIBLE
+                    if (view.visibility != targetVis) {
+                        view.visibility = targetVis
+                    }
+                    if (!shouldShow) {
                         if (view.session != null) {
                             view.releaseSession()
                         }
-                    } else {
-                        view.visibility = View.VISIBLE
-                        if (view.session !== activeSession && activeSession.isOpen) {
-                            if (view.session != null) {
-                                view.releaseSession()
-                            }
-                            view.coverUntilFirstPaint(0xFF0B111A.toInt())
-                            view.setSession(activeSession)
+                    } else if (activeSession != null && view.session !== activeSession && activeSession.isOpen) {
+                        if (view.session != null) {
+                            view.releaseSession()
                         }
+                        view.coverUntilFirstPaint(0xFF0B111A.toInt())
+                        view.setSession(activeSession)
                     }
                 },
                 onRelease = { view ->
@@ -380,20 +381,24 @@ fun BrowserScreen(
                     }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!activeTab.isNewTab && activeTab.progress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { activeTab.progress / 100f },
-                            color = accent,
-                            trackColor = Color.Transparent,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                        )
-                    } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                    ) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = if (activeTab.isPrivate) AccentPrivate.copy(alpha = 0.35f) else Color(0xFF223045)
+                            color = if (activeTab.isPrivate) AccentPrivate.copy(alpha = 0.35f) else Color(0xFF223045),
+                            modifier = Modifier.align(Alignment.BottomCenter)
                         )
+                        if (!activeTab.isNewTab && activeTab.progress in 1..99) {
+                            LinearProgressIndicator(
+                                progress = { activeTab.progress / 100f },
+                                color = accent,
+                                trackColor = Color.Transparent,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Row(
@@ -976,6 +981,20 @@ private fun ShieldAndSettingsSheet(
                         ).show()
                     }
                 )
+                val jsDisabled = dataStore.isJsDisabled(tab.displayHost)
+                ToggleRow(
+                    title = "JavaScript on ${tab.displayHost}",
+                    subtitle = if (jsDisabled) "Blocked for this site" else "Allowed for this site",
+                    checked = !jsDisabled,
+                    onCheckedChange = {
+                        val nowDisabled = tabManager.toggleSiteJavaScript(tab)
+                        Toast.makeText(
+                            context,
+                            if (nowDisabled) "JS blocked on ${tab.displayHost}" else "JS enabled on ${tab.displayHost}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
 
             Spacer(Modifier.height(14.dp))
@@ -998,6 +1017,16 @@ private fun ShieldAndSettingsSheet(
                 checked = st.webrtcHardening,
                 onCheckedChange = { checked ->
                     val updated = st.copy(webrtcHardening = checked)
+                    dataStore.updateSettings { updated }
+                    PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                }
+            )
+            ToggleRow(
+                title = "Disable WebRTC Completely",
+                subtitle = "Blocks all WebRTC IPs (breaks video/voice calls; restart)",
+                checked = st.disableWebRtc,
+                onCheckedChange = { checked ->
+                    val updated = st.copy(disableWebRtc = checked)
                     dataStore.updateSettings { updated }
                     PrivacyConfig.writeRuntimeConfigYaml(context, updated)
                 }
@@ -1027,6 +1056,46 @@ private fun ShieldAndSettingsSheet(
                         },
                         label = { Text(provider.label, fontSize = 12.sp) }
                     )
+                }
+            }
+            if (st.dohProvider == DohProvider.CUSTOM) {
+                var customDohDraft by remember(st.customDohUri) { mutableStateOf(st.customDohUri) }
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = PillBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (customDohDraft.isEmpty()) {
+                            Text("https://dns.example/dns-query", color = TextMuted, fontSize = 12.sp)
+                        }
+                        BasicTextField(
+                            value = customDohDraft,
+                            onValueChange = { customDohDraft = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    val updated = st.copy(customDohUri = customDohDraft.trim())
+                                    dataStore.updateSettings { updated }
+                                    PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                                    Toast.makeText(context, "Custom DoH saved (restart to apply)", Toast.LENGTH_SHORT).show()
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
