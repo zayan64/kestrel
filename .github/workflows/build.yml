@@ -23,12 +23,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Ensure Android SDK Platform 35
+      - name: Ensure Android SDK Platform 37.0
         run: |
           SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDK_MANAGER" "platforms;android-37" "build-tools;36.0.0" >/dev/null
+            "$SDK_MANAGER" "platforms;android-37.0" "build-tools;37.0.0" >/dev/null
           fi
 
       - name: Setup Gradle
