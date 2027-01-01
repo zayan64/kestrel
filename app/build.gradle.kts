@@ -23,7 +23,7 @@ val geckoViewVersion = (findProperty("geckoViewVersion") as String?)
 
 android {
     namespace = "io.github.zayan64.kestrel"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.github.zayan64.kestrel"
