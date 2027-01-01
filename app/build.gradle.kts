@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -16,18 +15,17 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
 val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
 
-// Dynamically passed from CI via maven-metadata.xml; safe fallback for local builds
 val geckoViewVersion = (findProperty("geckoViewVersion") as String?)
     ?.takeIf { it.isNotBlank() }
     ?: "153.0.20260727124451"
 
 android {
     namespace = "io.github.zayan64.kestrel"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.github.zayan64.kestrel"
-        minSdk = 26 // Required by GeckoView 145+
+        minSdk = 26
         targetSdk = 35
         versionCode = ciVersionCode
         versionName = ciVersionName
@@ -65,10 +63,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
