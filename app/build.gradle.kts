@@ -13,8 +13,8 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
-val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(2) ?: 2
-val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 3
+val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.1"
 
 android {
     namespace = "io.github.zayan64.kestrel"
@@ -44,11 +44,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            // Separate package ID so nightly/test builds never wipe your daily driver
-            applicationIdSuffix = ".nightly"
-            versionNameSuffix = "-nightly"
-        }
         release {
             isMinifyEnabled = false
             isShrinkResources = false
