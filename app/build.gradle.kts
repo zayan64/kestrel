@@ -13,6 +13,9 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(2) ?: 2
+val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+
 android {
     namespace = "io.github.zayan64.kestrel"
     compileSdk = 35
@@ -21,8 +24,8 @@ android {
         applicationId = "io.github.zayan64.kestrel"
         minSdk = 26 // Required by GeckoView 145+
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         ndk {
             abiFilters += "arm64-v8a"

@@ -30,8 +30,21 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Resolve Version Metadata
+        id: ver
+        run: |
+          echo "code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=0.2.0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Debug (Nightly) APK
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          APP_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          APP_VERSION_NAME: ${{ steps.ver.outputs.name }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload Nightly APK
@@ -55,6 +68,8 @@ jobs:
       - name: Build Signed Release APK
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         env:
+          APP_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          APP_VERSION_NAME: ${{ steps.ver.outputs.name }}
           KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
