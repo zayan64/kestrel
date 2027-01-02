@@ -33,7 +33,8 @@ import java.util.ArrayDeque
 class MainActivity : ComponentActivity() {
 
     private lateinit var tabManager: TabManager
-    private val pendingAndroidPermQueue = ArrayDeque<GeckoSession.PermissionDelegate.Callback>()
+    private val pendingAndroidPermQueue = ArrayDeque<Pair<Array<String>, GeckoSession.PermissionDelegate.Callback>>()
+    private var activeAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -54,9 +55,11 @@ class MainActivity : ComponentActivity() {
                 val launcher = androidPermLauncherRef
                 if (launcher == null) {
                     callback.reject()
-                } else {
-                    pendingAndroidPermQueue.addLast(callback)
+                } else if (activeAndroidPermCallback == null) {
+                    activeAndroidPermCallback = callback
                     launcher.invoke(permissions)
+                } else {
+                    pendingAndroidPermQueue.addLast(permissions to callback)
                 }
             }
         )
@@ -67,8 +70,17 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) { results ->
                 val allGranted = results.values.all { it }
-                val cb = pendingAndroidPermQueue.pollFirst()
+                val cb = activeAndroidPermCallback
+                activeAndroidPermCallback = null
                 if (allGranted) cb?.grant() else cb?.reject()
+                val next = pendingAndroidPermQueue.pollFirst()
+                val launcher = androidPermLauncherRef
+                if (next != null && launcher != null) {
+                    activeAndroidPermCallback = next.second
+                    launcher.invoke(next.first)
+                } else {
+                    next?.second?.reject()
+                }
             }
 
             LaunchedEffect(permissionLauncher) {
@@ -110,7 +122,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onClearAndExit = {
                             app.dataStore.clearHistory()
-                            tabManager.clearAllSiteDataAndClose {
+                            tabManager.clearAllSiteDataAndClose { ok ->
+                                if (!ok) {
+                                    android.widget.Toast.makeText(
+                                        this@MainActivity,
+                                        "Could not confirm full site-data wipe",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                                 finishAndRemoveTask()
                             }
                         }
@@ -174,8 +193,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         androidPermLauncherRef = null
+        activeAndroidPermCallback?.reject()
+        activeAndroidPermCallback = null
         while (pendingAndroidPermQueue.isNotEmpty()) {
-            pendingAndroidPermQueue.pollFirst()?.reject()
+            pendingAndroidPermQueue.pollFirst()?.second?.reject()
         }
         if (::tabManager.isInitialized) {
             tabManager.cancelAllPendingPermissions()

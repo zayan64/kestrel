@@ -53,6 +53,7 @@ class BrowserTab(
     var session: GeckoSession? by mutableStateOf(null)
     var lastActiveAt: Long = System.nanoTime()
     var lastPolicyHost: String = ""
+    var crashCount: Int = 0
 
     val isNewTab: Boolean
         get() = url == PrivacyConfig.NEW_TAB_URL || url.isBlank()
@@ -259,24 +260,35 @@ class TabManager(
         }
     }
 
-    fun clearAllSiteData(onComplete: (() -> Unit)? = null) {
+    fun clearAllSiteData(onComplete: ((Boolean) -> Unit)? = null) {
         val flags = StorageController.ClearFlags.COOKIES or
             StorageController.ClearFlags.DOM_STORAGES or
             StorageController.ClearFlags.SITE_DATA
         runCatching {
             runtime.storageController.clearData(flags).accept(
-                { onComplete?.invoke() },
-                { onComplete?.invoke() }
+                { onComplete?.invoke(true) },
+                { onComplete?.invoke(false) }
             )
         }.onFailure {
-            onComplete?.invoke()
+            onComplete?.invoke(false)
         }
     }
 
-    fun clearAllSiteDataAndClose(onComplete: () -> Unit) {
+    fun clearAllSiteDataAndClose(onComplete: (Boolean) -> Unit) {
         cancelAllPendingPermissions()
         tabs.forEach { closeSessionSafely(it) }
         clearAllSiteData(onComplete)
+    }
+
+    fun clearAllSiteDataAndReload(onComplete: (Boolean) -> Unit) {
+        val current = activeTab
+        tabs.forEach { closeSessionSafely(it) }
+        clearAllSiteData { ok ->
+            if (current != null && !current.isNewTab && tabs.any { it.id == current.id }) {
+                ensureSession(current).setActive(true)
+            }
+            onComplete(ok)
+        }
     }
 
     fun ensureSession(tab: BrowserTab, loadInitial: Boolean = true): GeckoSession {
@@ -521,7 +533,8 @@ class TabManager(
             if (tab.url.startsWith("http://") || tab.url.startsWith("https://")) {
                 runCatching {
                     val u = Uri.parse(tab.url)
-                    val origin = "${u.scheme}://${u.host}/"
+                    val portPart = if (u.port > 0) ":${u.port}" else ""
+                    val origin = "${u.scheme}://${u.host}$portPart/"
                     req.addRequestHeader("Referer", origin)
                 }
             }
@@ -557,8 +570,9 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.progress = 100
-                if (success && !tab.isPrivate) {
-                    dataStore.recordHistory(tab.url, tab.title)
+                if (success) {
+                    tab.crashCount = 0
+                    if (!tab.isPrivate) dataStore.recordHistory(tab.url, tab.title)
                 }
                 persistNormalTabs()
             }
@@ -594,14 +608,20 @@ class TabManager(
             override fun onCrash(session: GeckoSession) {
                 if (tab.session === session) closeSessionSafely(tab)
                 if (tab.id == activeTabId && !tab.isNewTab) {
-                    Toast.makeText(context, "Tab crashed — reloading", Toast.LENGTH_SHORT).show()
-                    mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                    tab.crashCount++
+                    if (tab.crashCount <= 2) {
+                        Toast.makeText(context, "Tab crashed — reloading (${tab.crashCount}/2)", Toast.LENGTH_SHORT).show()
+                        mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                    } else {
+                        Toast.makeText(context, "Tab crashed repeatedly — tap Reload", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
 
             override fun onKill(session: GeckoSession) {
                 if (tab.session === session) closeSessionSafely(tab)
-                if (tab.id == activeTabId && !tab.isNewTab) {
+                if (tab.id == activeTabId && !tab.isNewTab && tab.crashCount < 2) {
+                    tab.crashCount++
                     mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
                 }
             }

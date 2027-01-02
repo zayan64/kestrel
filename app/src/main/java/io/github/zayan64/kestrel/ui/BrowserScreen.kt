@@ -692,9 +692,13 @@ fun BrowserScreen(
                                     leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
                                     onClick = {
                                         showMenu = false
-                                        tabManager.clearAllSiteData()
-                                        activeTab.session?.takeIf { it.isOpen }?.reload()
-                                        Toast.makeText(context, "Cookies & site data cleared", Toast.LENGTH_SHORT).show()
+                                        tabManager.clearAllSiteDataAndReload { ok ->
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "Cookies & site data cleared" else "Failed to clear site data",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
                                 )
                                 DropdownMenuItem(
@@ -745,9 +749,13 @@ fun BrowserScreen(
             tab = activeTab,
             accent = accent,
             onClearAndReload = {
-                tabManager.clearAllSiteData()
-                activeTab.session?.takeIf { it.isOpen }?.reload()
-                Toast.makeText(context, "Site data cleared", Toast.LENGTH_SHORT).show()
+                tabManager.clearAllSiteDataAndReload { ok ->
+                    Toast.makeText(
+                        context,
+                        if (ok) "Site data cleared" else "Failed to clear site data",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 showShieldSheet = false
             },
             onDismiss = { showShieldSheet = false }
