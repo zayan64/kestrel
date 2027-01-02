@@ -1,8 +1,12 @@
 package io.github.zayan64.kestrel
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -98,10 +102,38 @@ class MainActivity : ComponentActivity() {
                         onClearCrashLog = {
                             app.clearLastCrash()
                             lastCrashText = null
+                        },
+                        onClearAndExit = {
+                            app.dataStore.clearHistory()
+                            tabManager.clearAllSiteData()
+                            tabManager.releaseAllSessions()
+                            finishAndRemoveTask()
                         }
                     )
                 }
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (::tabManager.isInitialized && tabManager.isFullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::tabManager.isInitialized) {
+            tabManager.isInPip = isInPictureInPictureMode
         }
     }
 

@@ -54,6 +54,7 @@ data class HistoryEntry(
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val dohProvider: DohProvider = DohProvider.OFF,
+    val dohStrict: Boolean = false,
     val customDohUri: String = "",
     val httpsOnly: Boolean = false,
     val webrtcHardening: Boolean = true,
@@ -152,7 +153,7 @@ class BrowserDataStore(context: Context) {
     }
 
     fun recordHistory(url: String, title: String) {
-        if (url.isBlank() || url.startsWith("kestrel://") || url.startsWith("data:") || url.startsWith("about:")) {
+        if (url.isBlank() || url.startsWith("kestrel://") || url.startsWith("data:") || url.startsWith("about:") || url.startsWith("moz-extension://")) {
             return
         }
         val cleanTitle = title.ifBlank { url }
@@ -198,8 +199,9 @@ class BrowserDataStore(context: Context) {
 
     fun exportBackupJson(): String {
         val root = JSONObject()
-        root.put("schema", 2)
+        root.put("schema", 3)
         root.put("exportedAt", System.currentTimeMillis())
+        root.put("settings", settingsToJson(settings))
         val bmArr = JSONArray()
         for (b in bookmarks) {
             bmArr.put(
@@ -213,8 +215,90 @@ class BrowserDataStore(context: Context) {
         val exArr = JSONArray()
         for (h in exemptHosts) exArr.put(h)
         root.put("exemptHosts", exArr)
+        val jsArr = JSONArray()
+        for (h in jsDisabledHosts) jsArr.put(h)
+        root.put("jsDisabledHosts", jsArr)
         return root.toString(2)
     }
+
+    fun importBackupJson(rawJson: String): Result<String> = runCatching {
+        val root = JSONObject(rawJson)
+        var addedBookmarks = 0
+        root.optJSONArray("bookmarks")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                if (bookmarks.none { it.url == u }) {
+                    bookmarks.add(
+                        BookmarkEntry(
+                            url = u,
+                            title = o.optString("title", u),
+                            addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                        )
+                    )
+                    addedBookmarks++
+                }
+            }
+        }
+        var addedHosts = 0
+        root.optJSONArray("exemptHosts")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val h = arr.optString(i, "").trim().lowercase().removePrefix("www.")
+                if (h.isNotBlank() && !exemptHosts.contains(h)) {
+                    exemptHosts.add(h)
+                    addedHosts++
+                }
+            }
+        }
+        root.optJSONArray("jsDisabledHosts")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val h = arr.optString(i, "").trim().lowercase().removePrefix("www.")
+                if (h.isNotBlank() && !jsDisabledHosts.contains(h)) {
+                    jsDisabledHosts.add(h)
+                    addedHosts++
+                }
+            }
+        }
+        root.optJSONObject("settings")?.let { s ->
+            settings = settingsFromJson(s, keepUblockState = settings)
+        }
+        saveAsync()
+        "Imported $addedBookmarks bookmark(s), $addedHosts site rule(s)"
+    }
+
+    private fun settingsToJson(st: BrowserSettings): JSONObject = JSONObject()
+        .put("searchEngine", st.searchEngine.name)
+        .put("dohProvider", st.dohProvider.name)
+        .put("dohStrict", st.dohStrict)
+        .put("customDohUri", st.customDohUri)
+        .put("httpsOnly", st.httpsOnly)
+        .put("webrtcHardening", st.webrtcHardening)
+        .put("disableWebRtc", st.disableWebRtc)
+        .put("stripTrackingParams", st.stripTrackingParams)
+        .put("resistFingerprinting", st.resistFingerprinting)
+        .put("clearOnExit", st.clearOnExit)
+        .put("smoothScroll", st.smoothScroll)
+        .put("ublockAutoInstallAttempted", st.ublockAutoInstallAttempted)
+        .put("ublockInstalled", st.ublockInstalled)
+
+    private fun settingsFromJson(s: JSONObject, keepUblockState: BrowserSettings? = null): BrowserSettings =
+        BrowserSettings(
+            searchEngine = SearchEngine.fromName(s.optString("searchEngine", "")),
+            dohProvider = DohProvider.fromName(s.optString("dohProvider", "")),
+            dohStrict = s.optBoolean("dohStrict", false),
+            customDohUri = s.optString("customDohUri", ""),
+            httpsOnly = s.optBoolean("httpsOnly", false),
+            webrtcHardening = s.optBoolean("webrtcHardening", true),
+            disableWebRtc = s.optBoolean("disableWebRtc", false),
+            stripTrackingParams = s.optBoolean("stripTrackingParams", true),
+            resistFingerprinting = s.optBoolean("resistFingerprinting", false),
+            clearOnExit = s.optBoolean("clearOnExit", false),
+            smoothScroll = s.optBoolean("smoothScroll", true),
+            ublockAutoInstallAttempted = keepUblockState?.ublockAutoInstallAttempted
+                ?: s.optBoolean("ublockAutoInstallAttempted", false),
+            ublockInstalled = keepUblockState?.ublockInstalled
+                ?: s.optBoolean("ublockInstalled", false)
+        )
 
     private fun load() {
         if (!file.exists()) return
@@ -222,20 +306,7 @@ class BrowserDataStore(context: Context) {
             val root = JSONObject(file.readText(Charsets.UTF_8))
 
             root.optJSONObject("settings")?.let { s ->
-                settings = BrowserSettings(
-                    searchEngine = SearchEngine.fromName(s.optString("searchEngine", "")),
-                    dohProvider = DohProvider.fromName(s.optString("dohProvider", "")),
-                    customDohUri = s.optString("customDohUri", ""),
-                    httpsOnly = s.optBoolean("httpsOnly", false),
-                    webrtcHardening = s.optBoolean("webrtcHardening", true),
-                    disableWebRtc = s.optBoolean("disableWebRtc", false),
-                    stripTrackingParams = s.optBoolean("stripTrackingParams", true),
-                    resistFingerprinting = s.optBoolean("resistFingerprinting", false),
-                    clearOnExit = s.optBoolean("clearOnExit", false),
-                    smoothScroll = s.optBoolean("smoothScroll", true),
-                    ublockAutoInstallAttempted = s.optBoolean("ublockAutoInstallAttempted", false),
-                    ublockInstalled = s.optBoolean("ublockInstalled", false)
-                )
+                settings = settingsFromJson(s)
             }
 
             bookmarks.clear()
@@ -294,22 +365,7 @@ class BrowserDataStore(context: Context) {
         io.execute {
             runCatching {
                 val root = JSONObject()
-                root.put(
-                    "settings",
-                    JSONObject()
-                        .put("searchEngine", stSnap.searchEngine.name)
-                        .put("dohProvider", stSnap.dohProvider.name)
-                        .put("customDohUri", stSnap.customDohUri)
-                        .put("httpsOnly", stSnap.httpsOnly)
-                        .put("webrtcHardening", stSnap.webrtcHardening)
-                        .put("disableWebRtc", stSnap.disableWebRtc)
-                        .put("stripTrackingParams", stSnap.stripTrackingParams)
-                        .put("resistFingerprinting", stSnap.resistFingerprinting)
-                        .put("clearOnExit", stSnap.clearOnExit)
-                        .put("smoothScroll", stSnap.smoothScroll)
-                        .put("ublockAutoInstallAttempted", stSnap.ublockAutoInstallAttempted)
-                        .put("ublockInstalled", stSnap.ublockInstalled)
-                )
+                root.put("settings", settingsToJson(stSnap))
                 val bmArr = JSONArray()
                 for (b in bmSnap) {
                     bmArr.put(

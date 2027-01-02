@@ -106,6 +106,7 @@ import io.github.zayan64.kestrel.PrivacyConfig
 import io.github.zayan64.kestrel.R
 import io.github.zayan64.kestrel.data.DohProvider
 import io.github.zayan64.kestrel.data.SearchEngine
+import io.github.zayan64.kestrel.data.UrlSanitizer
 import io.github.zayan64.kestrel.engine.BrowserTab
 import io.github.zayan64.kestrel.engine.TabManager
 import org.mozilla.geckoview.GeckoView
@@ -136,7 +137,8 @@ fun BrowserScreen(
     tabManager: TabManager,
     activeTab: BrowserTab,
     lastCrashLog: String? = null,
-    onClearCrashLog: () -> Unit = {}
+    onClearCrashLog: () -> Unit = {},
+    onClearAndExit: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -176,7 +178,7 @@ fun BrowserScreen(
             .fillMaxSize()
             .background(BgDeep)
             .let { mod ->
-                if (tabManager.isFullscreen) mod else mod.statusBarsPadding().navigationBarsPadding().imePadding()
+                if (tabManager.isFullscreen || tabManager.isInPip) mod else mod.statusBarsPadding().navigationBarsPadding().imePadding()
             }
     ) {
         Box(
@@ -242,7 +244,7 @@ fun BrowserScreen(
             }
         }
 
-        if (!tabManager.isFullscreen) {
+        if (!tabManager.isFullscreen && !tabManager.isInPip) {
             // Autocomplete suggestions above the address bar when typing
             if (suggestions.isNotEmpty()) {
                 Surface(
@@ -511,6 +513,18 @@ fun BrowserScreen(
                                             .size(18.dp)
                                             .clickable { urlInput = "" }
                                     )
+                                } else if (!isBarFocused && !activeTab.isNewTab) {
+                                    Icon(
+                                        imageVector = if (activeTab.progress in 1..99) Icons.Default.Close else Icons.Default.Refresh,
+                                        contentDescription = if (activeTab.progress in 1..99) "Stop" else "Reload",
+                                        tint = TextMuted,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable {
+                                                val s = activeTab.session?.takeIf { it.isOpen } ?: return@clickable
+                                                if (activeTab.progress in 1..99) s.stop() else s.reload()
+                                            }
+                                    )
                                 }
                             }
                         }
@@ -660,7 +674,7 @@ fun BrowserScreen(
                                         leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                                         onClick = {
                                             showMenu = false
-                                            copyText(context, "URL", activeTab.url)
+                                            copyText(context, "URL", UrlSanitizer.sanitize(activeTab.url))
                                         }
                                     )
                                     DropdownMenuItem(
@@ -668,7 +682,7 @@ fun BrowserScreen(
                                         leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                         onClick = {
                                             showMenu = false
-                                            shareUrl(context, activeTab.url)
+                                            shareUrl(context, UrlSanitizer.sanitize(activeTab.url))
                                         }
                                     )
                                 }
@@ -681,6 +695,14 @@ fun BrowserScreen(
                                         tabManager.clearAllSiteData()
                                         activeTab.session?.takeIf { it.isOpen }?.reload()
                                         Toast.makeText(context, "Cookies & site data cleared", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Clear & Exit") },
+                                    leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onClearAndExit()
                                     }
                                 )
                                 if (!lastCrashLog.isNullOrBlank()) {
@@ -1098,6 +1120,18 @@ private fun ShieldAndSettingsSheet(
                     }
                 }
             }
+            if (st.dohProvider != DohProvider.OFF) {
+                ToggleRow(
+                    title = "Strict DoH Only (No Fallback)",
+                    subtitle = "Blocks DNS leaks to ISP (network.trr.mode = 3; restart)",
+                    checked = st.dohStrict,
+                    onCheckedChange = { checked ->
+                        val updated = st.copy(dohStrict = checked)
+                        dataStore.updateSettings { updated }
+                        PrivacyConfig.writeRuntimeConfigYaml(context, updated)
+                    }
+                )
+            }
             Spacer(Modifier.height(8.dp))
             ToggleRow(
                 title = "Strip Tracking Parameters",
@@ -1156,6 +1190,12 @@ private fun ShieldAndSettingsSheet(
                 ) {
                     Text("Open uBlock Origin Dashboard")
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Tip: Enable EasyList Cookie & Annoyances in Filter Lists to block cookie popups.",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
             }
             Spacer(Modifier.height(6.dp))
             OutlinedButton(

@@ -1,8 +1,10 @@
 package io.github.zayan64.kestrel.ui
 
 import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -41,10 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zayan64.kestrel.PrivacyConfig
 import io.github.zayan64.kestrel.data.BrowserDataStore
 
 private val LibBg = Color(0xFF121A26)
@@ -60,8 +65,27 @@ fun LibrarySheet(
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tabIdx by remember { mutableIntStateOf(0) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("Could not read file")
+            dataStore.importBackupJson(raw).onSuccess { msg ->
+                PrivacyConfig.writeRuntimeConfigYaml(context, dataStore.settings)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Import failed: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }.onFailure { err ->
+            Toast.makeText(context, "Import failed: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -93,35 +117,42 @@ fun LibrarySheet(
             Spacer(Modifier.height(12.dp))
 
             if (tabIdx == 0) {
-                val context = LocalContext.current
-                if (dataStore.bookmarks.isNotEmpty() || dataStore.exemptHosts.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_TEXT, dataStore.exportBackupJson())
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Export Kestrel backup"))
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF263348),
+                            contentColor = LibText
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Button(
-                            onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/json"
-                                    putExtra(Intent.EXTRA_TEXT, dataStore.exportBackupJson())
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Export Kestrel backup"))
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF263348),
-                                contentColor = LibText
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Export Bookmarks & Shield Backup (JSON)")
-                        }
+                        Text("Export JSON", maxLines = 1)
                     }
-                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            importLauncher.launch(arrayOf("application/json", "text/plain"))
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Import JSON", color = LibText, maxLines = 1)
+                    }
                 }
+                Spacer(Modifier.height(6.dp))
                 if (dataStore.bookmarks.isEmpty()) {
-                    EmptyLib("No bookmarks yet. Tap the star in the menu to save a page.")
+                    EmptyLib("No bookmarks yet. Tap Bookmark Page in the menu or import a backup.")
                 } else {
                     LazyColumn(
                         modifier = Modifier

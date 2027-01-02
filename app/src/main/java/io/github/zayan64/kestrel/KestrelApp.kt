@@ -43,7 +43,7 @@ class KestrelApp : Application() {
                 this,
                 PrivacyConfig.buildRuntimeSettings(this, dataStore.settings)
             )
-            installExtensionPromptDelegate(created)
+            installExtensionDelegates(created)
             runtime = created
             syncUBlockState(created)
             return created
@@ -106,7 +106,18 @@ class KestrelApp : Application() {
         return if (base.endsWith("/")) "${base}dashboard.html" else "$base/dashboard.html"
     }
 
-    private fun installExtensionPromptDelegate(rt: GeckoRuntime) {
+    private fun installExtensionDelegates(rt: GeckoRuntime) {
+        rt.webExtensionController.addonManagerDelegate = object : WebExtensionController.AddonManagerDelegate {
+            override fun onReady(extension: WebExtension) {
+                if (isUBlock(extension)) {
+                    ublockExtension = extension
+                    val ver = extension.metaData?.version ?: "active"
+                    ublockStatus = "Active ($ver)"
+                    rt.webExtensionController.setAllowedInPrivateBrowsing(extension, true)
+                }
+            }
+        }
+
         rt.webExtensionController.promptDelegate = object : WebExtensionController.PromptDelegate {
             override fun onInstallPromptRequest(
                 extension: WebExtension,

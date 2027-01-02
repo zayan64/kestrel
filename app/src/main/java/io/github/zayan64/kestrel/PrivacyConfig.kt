@@ -25,6 +25,11 @@ object PrivacyConfig {
     fun writeRuntimeConfigYaml(context: Context, settings: BrowserSettings): File {
         val configFile = File(context.filesDir, "geckoview-config.yaml")
         val dohUri = resolveDohUri(settings)
+        val trrMode = when {
+            dohUri == null -> 0
+            settings.dohStrict -> 3
+            else -> 2
+        }
         val yaml = buildString {
             appendLine("prefs:")
             appendLine("  media.peerconnection.enabled: ${!settings.disableWebRtc}")
@@ -34,12 +39,10 @@ object PrivacyConfig {
             appendLine("  privacy.resistFingerprinting: ${settings.resistFingerprinting}")
             appendLine("  apz.overscroll.enabled: ${settings.smoothScroll}")
             appendLine("  general.smoothScroll: ${settings.smoothScroll}")
+            appendLine("  network.trr.mode: $trrMode")
             if (dohUri != null) {
                 val safeUri = dohUri.replace("\"", "")
-                appendLine("  network.trr.mode: 2")
                 appendLine("  network.trr.uri: \"$safeUri\"")
-            } else {
-                appendLine("  network.trr.mode: 0")
             }
         }
         runCatching { configFile.writeText(yaml, Charsets.UTF_8) }

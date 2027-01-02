@@ -2,7 +2,10 @@ package io.github.zayan64.kestrel.engine
 
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -14,11 +17,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import io.github.zayan64.kestrel.PrivacyConfig
 import io.github.zayan64.kestrel.data.BrowserDataStore
 import io.github.zayan64.kestrel.data.SavedTabState
 import io.github.zayan64.kestrel.data.TabSnapshotStore
 import io.github.zayan64.kestrel.data.UrlSanitizer
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -27,6 +32,7 @@ import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.net.URLEncoder
+import java.util.ArrayDeque
 import java.util.UUID
 
 @Stable
@@ -69,11 +75,24 @@ class BrowserTab(
         }
 }
 
-data class PendingPermissionRequest(
-    val host: String,
-    val label: String,
-    val result: GeckoResult<Int>
-)
+sealed class PendingPermissionRequest(
+    open val host: String,
+    open val label: String
+) {
+    class Content(
+        override val host: String,
+        override val label: String,
+        val result: GeckoResult<Int>
+    ) : PendingPermissionRequest(host, label)
+
+    class Media(
+        override val host: String,
+        override val label: String,
+        val videoId: String?,
+        val audioId: String?,
+        val callback: GeckoSession.PermissionDelegate.MediaCallback
+    ) : PendingPermissionRequest(host, label)
+}
 
 class TabManager(
     private val context: Context,
@@ -83,6 +102,7 @@ class TabManager(
     private val onRequestAndroidPermissions: (Array<String>, GeckoSession.PermissionDelegate.Callback) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val permissionQueue = ArrayDeque<PendingPermissionRequest>()
 
     val tabs = mutableStateListOf<BrowserTab>()
     var activeTabId by mutableStateOf<String?>(null)
@@ -90,6 +110,7 @@ class TabManager(
 
     var isFullscreen by mutableStateOf(false)
         private set
+    var isInPip by mutableStateOf(false)
 
     // Find in page state
     var isFindVisible by mutableStateOf(false)
@@ -100,7 +121,7 @@ class TabManager(
     var findTotal by mutableIntStateOf(0)
         private set
 
-    // Pending website permission dialog
+    // Active permission dialog backed by FIFO queue
     var pendingPermission by mutableStateOf<PendingPermissionRequest?>(null)
         private set
 
@@ -145,7 +166,8 @@ class TabManager(
         isPrivate: Boolean = false,
         select: Boolean = true
     ): BrowserTab {
-        val tab = BrowserTab(isPrivate = isPrivate, initialUrl = url)
+        val cleanUrl = if (dataStore.settings.stripTrackingParams) UrlSanitizer.sanitize(url) else url
+        val tab = BrowserTab(isPrivate = isPrivate, initialUrl = cleanUrl)
         tabs.add(tab)
         if (select) selectTab(tab.id)
         persistNormalTabs()
@@ -331,13 +353,29 @@ class TabManager(
         }
     }
 
+    private fun enqueuePermission(req: PendingPermissionRequest) {
+        if (pendingPermission == null) {
+            pendingPermission = req
+        } else {
+            permissionQueue.addLast(req)
+        }
+    }
+
     fun respondToPendingPermission(allow: Boolean) {
         val req = pendingPermission ?: return
-        pendingPermission = null
-        req.result.complete(
-            if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-            else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
-        )
+        pendingPermission = permissionQueue.pollFirst()
+        when (req) {
+            is PendingPermissionRequest.Content -> {
+                req.result.complete(
+                    if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                )
+            }
+            is PendingPermissionRequest.Media -> {
+                if (allow) req.callback.grant(req.videoId, req.audioId)
+                else req.callback.reject()
+            }
+        }
     }
 
     fun persistNormalTabs() {
@@ -379,7 +417,27 @@ class TabManager(
         }
     }
 
-    private fun enqueueDownload(response: WebResponse) {
+    private fun handleExternalIntent(uriString: String): Boolean {
+        return runCatching {
+            val intent = if (uriString.startsWith("intent:")) {
+                Intent.parseUri(uriString, Intent.URI_INTENT_SCHEME).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            Toast.makeText(context, "No app available for this link", Toast.LENGTH_SHORT).show()
+            false
+        }
+    }
+
+    private fun enqueueDownload(tab: BrowserTab, response: WebResponse) {
         runCatching { response.body?.close() }
         val url = response.uri
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
@@ -394,7 +452,28 @@ class TabManager(
                 .setTitle(fileName)
                 .setDescription("Downloading via Kestrel")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+
+            val canWritePublic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+
+            if (canWritePublic) {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            } else {
+                req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+
+            if (tab.url.startsWith("http://") || tab.url.startsWith("https://")) {
+                req.addRequestHeader("Referer", tab.url)
+            }
+            response.headers["cookie"]?.takeIf { it.isNotBlank() }?.let {
+                req.addRequestHeader("Cookie", it)
+            }
+            response.headers["user-agent"]?.takeIf { it.isNotBlank() }?.let {
+                req.addRequestHeader("User-Agent", it)
+            }
             if (!mimeType.isNullOrBlank()) {
                 req.setMimeType(mimeType)
             }
@@ -404,6 +483,9 @@ class TabManager(
             Toast.makeText(context, "Download failed: ${err.message}", Toast.LENGTH_SHORT).show()
         }
     }
+
+    private fun extractHost(url: String): String =
+        runCatching { Uri.parse(url).host?.removePrefix("www.") ?: "" }.getOrDefault("")
 
     private fun attachDelegates(tab: BrowserTab, session: GeckoSession) {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -452,7 +534,7 @@ class TabManager(
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                enqueueDownload(response)
+                enqueueDownload(tab, response)
             }
         }
 
@@ -473,22 +555,52 @@ class TabManager(
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission
             ): GeckoResult<Int> {
+                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                }
                 val host = runCatching { Uri.parse(perm.uri).host ?: perm.uri }.getOrDefault(perm.uri)
                 val label = when (perm.permission) {
                     GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "location"
                     GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications"
                     GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "persistent storage"
-                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
-                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> "autoplay media"
                     else -> "site permission"
                 }
-                // Auto-deny intrusive notifications & autoplay by default (LibreWolf stance)
-                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
-                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
-                }
                 val result = GeckoResult<Int>()
-                pendingPermission = PendingPermissionRequest(host = host, label = label, result = result)
+                enqueuePermission(PendingPermissionRequest.Content(host = host, label = label, result = result))
                 return result
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                val hasVideo = !video.isNullOrEmpty()
+                val hasAudio = !audio.isNullOrEmpty()
+                if (!hasVideo && !hasAudio) {
+                    callback.reject()
+                    return
+                }
+                val host = extractHost(uri).ifBlank { uri }
+                val label = when {
+                    hasVideo && hasAudio -> "camera & microphone"
+                    hasVideo -> "camera"
+                    else -> "microphone"
+                }
+                enqueuePermission(
+                    PendingPermissionRequest.Media(
+                        host = host,
+                        label = label,
+                        videoId = video?.firstOrNull()?.id,
+                        audioId = audio?.firstOrNull()?.id,
+                        callback = callback
+                    )
+                )
             }
         }
 
@@ -499,6 +611,40 @@ class TabManager(
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
                 tab.canGoForward = canGoForward
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri
+                val lower = uri.lowercase()
+                // External app intents (mailto:, tel:, sms:, geo:, market:, intent://)
+                if (lower.startsWith("mailto:") ||
+                    lower.startsWith("tel:") ||
+                    lower.startsWith("sms:") ||
+                    lower.startsWith("geo:") ||
+                    lower.startsWith("market:") ||
+                    lower.startsWith("intent:")
+                ) {
+                    handleExternalIntent(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+
+                // Strip tracking query params on every link click and redirect
+                if (dataStore.settings.stripTrackingParams &&
+                    (lower.startsWith("http://") || lower.startsWith("https://")) &&
+                    uri.contains("?")
+                ) {
+                    val clean = UrlSanitizer.sanitize(uri)
+                    if (clean != uri) {
+                        mainHandler.post {
+                            if (session.isOpen) session.loadUri(clean)
+                        }
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 
             override fun onLocationChange(
@@ -514,12 +660,16 @@ class TabManager(
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
-                val childTab = BrowserTab(isPrivate = tab.isPrivate, initialUrl = uri)
+                val cleanUri = if (dataStore.settings.stripTrackingParams) UrlSanitizer.sanitize(uri) else uri
+                val childTab = BrowserTab(isPrivate = tab.isPrivate, initialUrl = cleanUri)
+                val childHost = extractHost(cleanUri)
                 tabs.add(childTab)
                 val childSession = GeckoSession(
                     PrivacyConfig.buildSessionSettings(
                         isPrivate = childTab.isPrivate,
-                        desktopMode = childTab.desktopMode
+                        desktopMode = childTab.desktopMode,
+                        trackingProtection = !dataStore.isHostExempt(childHost),
+                        allowJavascript = !dataStore.isJsDisabled(childHost)
                     )
                 )
                 attachDelegates(childTab, childSession)
@@ -554,7 +704,7 @@ class TabManager(
                     append("<h2>Could not load page</h2>")
                     append("<p>").append(safeUri).append("</p>")
                     append("<p>Error code: <code>").append(error.code).append("</code> (category ").append(error.category).append(")</p>")
-                    append("<p>Check your connection or tap Reload in the menu.</p>")
+                    append("<p>Check your connection or tap Reload.</p>")
                     append("</div></body></html>")
                 }
                 val dataUri = "data:text/html;charset=utf-8," +

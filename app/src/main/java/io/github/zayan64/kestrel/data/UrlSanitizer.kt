@@ -13,7 +13,7 @@ object UrlSanitizer {
         "mc_cid", "mc_eid", "igshid", "vero_id",
         "_hsenc", "_hsmi", "mkt_tok",
         "oly_anon_id", "oly_enc_id",
-        "ref_src", "ref_url", "spm"
+        "ref_src", "ref_url", "spm", "si", "s_kwcid", "wickedid"
     )
 
     fun sanitize(rawUrl: String): String {
