@@ -107,7 +107,7 @@ class KestrelApp : Application() {
     }
 
     private fun installExtensionDelegates(rt: GeckoRuntime) {
-        rt.webExtensionController.addonManagerDelegate = object : WebExtensionController.AddonManagerDelegate {
+        rt.webExtensionController.setAddonManagerDelegate(object : WebExtensionController.AddonManagerDelegate {
             override fun onReady(extension: WebExtension) {
                 if (isUBlock(extension)) {
                     ublockExtension = extension
@@ -116,7 +116,7 @@ class KestrelApp : Application() {
                     rt.webExtensionController.setAllowedInPrivateBrowsing(extension, true)
                 }
             }
-        }
+        })
 
         rt.webExtensionController.promptDelegate = object : WebExtensionController.PromptDelegate {
             override fun onInstallPromptRequest(
