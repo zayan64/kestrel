@@ -521,8 +521,7 @@ fun BrowserScreen(
                                         modifier = Modifier
                                             .size(18.dp)
                                             .clickable {
-                                                val s = activeTab.session?.takeIf { it.isOpen } ?: return@clickable
-                                                if (activeTab.progress in 1..99) s.stop() else s.reload()
+                                                tabManager.reloadOrStop(activeTab)
                                             }
                                     )
                                 }
@@ -575,8 +574,7 @@ fun BrowserScreen(
                                         },
                                         onClick = {
                                             showMenu = false
-                                            val s = activeTab.session?.takeIf { it.isOpen } ?: return@DropdownMenuItem
-                                            if (activeTab.progress in 1..99) s.stop() else s.reload()
+                                            tabManager.reloadOrStop(activeTab)
                                         }
                                     )
                                 }

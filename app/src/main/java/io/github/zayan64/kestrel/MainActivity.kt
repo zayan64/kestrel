@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) { results ->
-                val allGranted = results.values.all { it }
+                val allGranted = results.isNotEmpty() && results.values.all { it }
                 val cb = activeAndroidPermCallback
                 activeAndroidPermCallback = null
                 if (allGranted) cb?.grant() else cb?.reject()

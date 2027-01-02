@@ -54,6 +54,7 @@ class BrowserTab(
     var lastActiveAt: Long = System.nanoTime()
     var lastPolicyHost: String = ""
     var crashCount: Int = 0
+    var lastCrashAt: Long = 0L
 
     val isNewTab: Boolean
         get() = url == PrivacyConfig.NEW_TAB_URL || url.isBlank()
@@ -113,6 +114,7 @@ class TabManager(
     var isFullscreen by mutableStateOf(false)
         private set
     var isInPip by mutableStateOf(false)
+    private var isAppActive: Boolean = true
 
     // Find in page state
     var isFindVisible by mutableStateOf(false)
@@ -218,6 +220,7 @@ class TabManager(
     }
 
     fun setAppActive(active: Boolean) {
+        isAppActive = active
         val target = activeTab
         tabs.forEach { tab ->
             val s = tab.session?.takeIf { it.isOpen } ?: return@forEach
@@ -281,13 +284,26 @@ class TabManager(
     }
 
     fun clearAllSiteDataAndReload(onComplete: (Boolean) -> Unit) {
-        val current = activeTab
+        cancelAllPendingPermissions()
         tabs.forEach { closeSessionSafely(it) }
         clearAllSiteData { ok ->
-            if (current != null && !current.isNewTab && tabs.any { it.id == current.id }) {
+            val current = activeTab
+            if (isAppActive && current != null && !current.isNewTab) {
                 ensureSession(current).setActive(true)
             }
             onComplete(ok)
+        }
+    }
+
+    fun reloadOrStop(tab: BrowserTab) {
+        if (tab.isNewTab) return
+        val s = tab.session?.takeIf { it.isOpen }
+        if (s != null) {
+            if (tab.progress in 1..99) s.stop() else s.reload()
+        } else {
+            tab.crashCount = 0
+            tab.lastCrashAt = 0L
+            ensureSession(tab).setActive(isAppActive && tab.id == activeTabId)
         }
     }
 
@@ -570,9 +586,8 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.progress = 100
-                if (success) {
-                    tab.crashCount = 0
-                    if (!tab.isPrivate) dataStore.recordHistory(tab.url, tab.title)
+                if (success && !tab.isPrivate) {
+                    dataStore.recordHistory(tab.url, tab.title)
                 }
                 persistNormalTabs()
             }
@@ -608,6 +623,9 @@ class TabManager(
             override fun onCrash(session: GeckoSession) {
                 if (tab.session === session) closeSessionSafely(tab)
                 if (tab.id == activeTabId && !tab.isNewTab) {
+                    val now = System.currentTimeMillis()
+                    if (now - tab.lastCrashAt > 30_000L) tab.crashCount = 0
+                    tab.lastCrashAt = now
                     tab.crashCount++
                     if (tab.crashCount <= 2) {
                         Toast.makeText(context, "Tab crashed — reloading (${tab.crashCount}/2)", Toast.LENGTH_SHORT).show()
@@ -620,9 +638,16 @@ class TabManager(
 
             override fun onKill(session: GeckoSession) {
                 if (tab.session === session) closeSessionSafely(tab)
-                if (tab.id == activeTabId && !tab.isNewTab && tab.crashCount < 2) {
+                if (tab.id == activeTabId && !tab.isNewTab) {
+                    val now = System.currentTimeMillis()
+                    if (now - tab.lastCrashAt > 30_000L) tab.crashCount = 0
+                    tab.lastCrashAt = now
                     tab.crashCount++
-                    mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                    if (tab.crashCount <= 2) {
+                        mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                    } else {
+                        Toast.makeText(context, "Tab was closed by system — tap Reload", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
