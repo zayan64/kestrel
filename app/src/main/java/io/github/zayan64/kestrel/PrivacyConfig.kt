@@ -102,6 +102,7 @@ object PrivacyConfig {
             .webManifest(false)
             .globalPrivacyControlEnabled(true)
             .forceUserScalableEnabled(true)
+            .extensionsProcessEnabled(true)
             .loginAutofillEnabled(false)
             .build()
     }

@@ -820,7 +820,17 @@ class TabManager(
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String> {
-                val safeUri = (uri ?: tab.url).replace("<", "&lt;").replace(">", "&gt;")
+                val failedUri = uri ?: tab.url
+                if (failedUri.startsWith("moz-extension://")) {
+                    mainHandler.post {
+                        Toast.makeText(
+                            context,
+                            "Extension load error ${error.code} (cat ${error.category})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                val safeUri = failedUri.replace("<", "&lt;").replace(">", "&gt;")
                 val html = buildString {
                     append("<!doctype html><html><head>")
                     append("<meta name='viewport' content='width=device-width,initial-scale=1'/>")
