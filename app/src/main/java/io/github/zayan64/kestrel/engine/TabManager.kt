@@ -571,7 +571,8 @@ class TabManager(
             return when {
                 input.startsWith("http://") ||
                     input.startsWith("https://") ||
-                    input.startsWith("about:") -> input
+                    input.startsWith("about:") ||
+                    input.startsWith("moz-extension://") -> input
                 input.contains(".") && !input.contains(" ") -> "https://$input"
                 else -> searchTemplate.replace(
                     "%s",

@@ -4,6 +4,9 @@ import android.app.ActivityManager
 import android.app.Application
 import android.os.Build
 import android.os.Process
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.github.zayan64.kestrel.data.BrowserDataStore
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -18,6 +21,11 @@ class KestrelApp : Application() {
 
     private var runtime: GeckoRuntime? = null
     lateinit var dataStore: BrowserDataStore
+        private set
+
+    var ublockExtension by mutableStateOf<WebExtension?>(null)
+        private set
+    var ublockStatus by mutableStateOf("Checking uBlock Origin...")
         private set
 
     override fun onCreate() {
@@ -37,13 +45,65 @@ class KestrelApp : Application() {
             )
             installExtensionPromptDelegate(created)
             runtime = created
-
-            if (!dataStore.settings.ublockAutoInstallAttempted) {
-                dataStore.updateSettings { it.copy(ublockAutoInstallAttempted = true) }
-                installUBlockOrigin { _ -> }
-            }
+            syncUBlockState(created)
             return created
         }
+    }
+
+    private fun isUBlock(ext: WebExtension): Boolean =
+        ext.id.contains("uBlock", ignoreCase = true) ||
+            ext.metaData?.name?.contains("uBlock", ignoreCase = true) == true
+
+    private fun syncUBlockState(rt: GeckoRuntime) {
+        val controller = rt.webExtensionController
+        controller.list().accept(
+            { list ->
+                val existing = list?.firstOrNull { isUBlock(it) }
+                if (existing != null) {
+                    finalizeUBlock(controller, existing)
+                } else if (!dataStore.settings.ublockAutoInstallAttempted) {
+                    dataStore.updateSettings { it.copy(ublockAutoInstallAttempted = true) }
+                    installUBlockOrigin { _ -> }
+                } else {
+                    ublockStatus = "Not installed"
+                }
+            },
+            { err ->
+                ublockStatus = formatInstallError(err)
+            }
+        )
+    }
+
+    private fun finalizeUBlock(controller: WebExtensionController, ext: WebExtension) {
+        ublockExtension = ext
+        dataStore.updateSettings { it.copy(ublockInstalled = true) }
+        val ver = ext.metaData?.version ?: "installed"
+        val isEnabled = ext.metaData?.enabled == true
+        if (!isEnabled) {
+            controller.enable(ext, WebExtensionController.EnableSource.USER).accept(
+                { updated ->
+                    val target = updated ?: ext
+                    ublockExtension = target
+                    controller.setAllowedInPrivateBrowsing(target, true)
+                    ublockStatus = "Active ($ver)"
+                },
+                { _ ->
+                    controller.setAllowedInPrivateBrowsing(ext, true)
+                    ublockStatus = "Active ($ver)"
+                }
+            )
+        } else {
+            controller.setAllowedInPrivateBrowsing(ext, true)
+            ublockStatus = "Active ($ver)"
+        }
+    }
+
+    fun getUBlockDashboardUrl(): String? {
+        val meta = ublockExtension?.metaData ?: return null
+        val options = meta.optionsPageUrl?.takeIf { it.isNotBlank() }
+        if (options != null) return options
+        val base = meta.baseUrl?.takeIf { it.isNotBlank() } ?: return null
+        return if (base.endsWith("/")) "${base}dashboard.html" else "$base/dashboard.html"
     }
 
     private fun installExtensionPromptDelegate(rt: GeckoRuntime) {
@@ -54,8 +114,7 @@ class KestrelApp : Application() {
                 origins: Array<String>,
                 dataCollectionPermissions: Array<String>
             ): GeckoResult<WebExtension.PermissionPromptResponse> {
-                val allowed = extension.id.contains("uBlock", ignoreCase = true) ||
-                    extension.metaData?.name?.contains("uBlock", ignoreCase = true) == true
+                val allowed = isUBlock(extension)
                 return GeckoResult.fromValue(
                     WebExtension.PermissionPromptResponse(
                         allowed,
@@ -70,7 +129,8 @@ class KestrelApp : Application() {
                 newPermissions: Array<String>,
                 newOrigins: Array<String>,
                 newDataCollectionPermissions: Array<String>
-            ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            ): GeckoResult<AllowOrDeny> =
+                GeckoResult.fromValue(if (isUBlock(extension)) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
 
             override fun onOptionalPrompt(
                 extension: WebExtension,
@@ -86,46 +146,47 @@ class KestrelApp : Application() {
         val controller = rt.webExtensionController
         controller.list().accept(
             { list ->
-                val existing = list?.firstOrNull {
-                    it.id.contains("uBlock", ignoreCase = true) ||
-                        it.metaData?.name?.contains("uBlock", ignoreCase = true) == true
-                }
+                val existing = list?.firstOrNull { isUBlock(it) }
                 if (existing != null) {
-                    controller.setAllowedInPrivateBrowsing(existing, true)
-                    dataStore.updateSettings { it.copy(ublockInstalled = true) }
-                    onComplete("uBlock Origin already active (${existing.metaData?.version ?: "installed"})")
+                    finalizeUBlock(controller, existing)
+                    controller.update(existing).accept(
+                        { updated ->
+                            if (updated != null) {
+                                finalizeUBlock(controller, updated)
+                                onComplete("uBlock Origin updated to ${updated.metaData?.version ?: "latest"}")
+                            } else {
+                                onComplete("uBlock Origin up to date (${existing.metaData?.version ?: "active"})")
+                            }
+                        },
+                        { err ->
+                            onComplete("uBlock Origin active (${existing.metaData?.version ?: "ok"}); update check failed: ${formatInstallError(err)}")
+                        }
+                    )
                     return@accept
                 }
-                controller.install(PrivacyConfig.UBLOCK_AMO_URL).accept(
-                    { ext ->
-                        if (ext != null) {
-                            controller.setAllowedInPrivateBrowsing(ext, true)
-                            dataStore.updateSettings { it.copy(ublockInstalled = true) }
-                            onComplete("uBlock Origin installed & active")
-                        } else {
-                            onComplete("uBlock Origin install returned null")
-                        }
-                    },
-                    { err ->
-                        onComplete(formatInstallError(err))
-                    }
-                )
+                doInstall(controller, onComplete)
             },
             { _ ->
-                controller.install(PrivacyConfig.UBLOCK_AMO_URL).accept(
-                    { ext ->
-                        if (ext != null) {
-                            controller.setAllowedInPrivateBrowsing(ext, true)
-                            dataStore.updateSettings { it.copy(ublockInstalled = true) }
-                            onComplete("uBlock Origin installed & active")
-                        } else {
-                            onComplete("uBlock Origin install returned null")
-                        }
-                    },
-                    { err ->
-                        onComplete(formatInstallError(err))
-                    }
-                )
+                doInstall(controller, onComplete)
+            }
+        )
+    }
+
+    private fun doInstall(controller: WebExtensionController, onComplete: (String) -> Unit) {
+        controller.install(PrivacyConfig.UBLOCK_AMO_URL).accept(
+            { ext ->
+                if (ext != null) {
+                    finalizeUBlock(controller, ext)
+                    onComplete("uBlock Origin installed (${ext.metaData?.version ?: "active"})")
+                } else {
+                    ublockStatus = "Install returned null"
+                    onComplete("uBlock Origin install returned null")
+                }
+            },
+            { err ->
+                val msg = formatInstallError(err)
+                ublockStatus = msg
+                onComplete(msg)
             }
         )
     }

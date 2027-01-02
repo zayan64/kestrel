@@ -1136,10 +1136,31 @@ private fun ShieldAndSettingsSheet(
                 }
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "uBlock Origin • ${app.ublockStatus}",
+                color = if (app.ublockExtension != null) AccentBlue else TextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            val dashboardUrl = app.getUBlockDashboardUrl()
+            if (dashboardUrl != null) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        tabManager.openTab(url = dashboardUrl, isPrivate = false, select = true)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open uBlock Origin Dashboard")
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = {
-                    Toast.makeText(context, "Installing uBlock Origin...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Checking uBlock Origin...", Toast.LENGTH_SHORT).show()
                     app.installUBlockOrigin { msg ->
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -1148,7 +1169,7 @@ private fun ShieldAndSettingsSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (st.ublockInstalled) "Reinstall / Update uBlock Origin" else "Install uBlock Origin"
+                    text = if (app.ublockExtension != null) "Check for uBlock Update" else "Install uBlock Origin"
                 )
             }
 
