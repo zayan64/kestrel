@@ -37,13 +37,29 @@ object PrivacyConfig {
         }
         val yaml = buildString {
             appendLine("prefs:")
+            // WebRTC
             appendLine("  media.peerconnection.enabled: ${!settings.disableWebRtc}")
             appendLine("  media.peerconnection.ice.default_address_only: ${settings.webrtcHardening}")
             appendLine("  media.peerconnection.ice.no_host: ${settings.webrtcHardening}")
+            // HTTPS-Only & GPC
             appendLine("  dom.security.https_only_mode: ${settings.httpsOnly}")
+            appendLine("  privacy.globalprivacycontrol.enabled: true")
+            // Fingerprinting & hardware telemetry hardening
             appendLine("  privacy.resistFingerprinting: ${settings.resistFingerprinting}")
+            appendLine("  dom.battery.enabled: false")
+            appendLine("  privacy.trackingprotection.socialtracking.enabled: true")
+            // Cross-origin Referer hardening (beats default Firefox; matches Brave/LibreWolf)
+            appendLine("  network.http.referer.XOriginPolicy: 2")
+            appendLine("  network.http.referer.XOriginTrimmingPolicy: 2")
+            // Kill speculative DNS/TCP leaks before clicks
+            appendLine("  network.dns.disablePrefetch: true")
+            appendLine("  network.dns.disablePrefetchFromHTTPS: true")
+            appendLine("  network.prefetch-next: false")
+            appendLine("  network.http.speculative-parallel-limit: 0")
+            // Smooth scrolling / APZ
             appendLine("  apz.overscroll.enabled: ${settings.smoothScroll}")
             appendLine("  general.smoothScroll: ${settings.smoothScroll}")
+            // DoH / TRR
             appendLine("  network.trr.mode: $trrMode")
             if (dohUri != null) {
                 appendLine("  network.trr.uri: \"$dohUri\"")
@@ -56,6 +72,12 @@ object PrivacyConfig {
     fun buildRuntimeSettings(context: Context, settings: BrowserSettings): GeckoRuntimeSettings {
         val configFile = writeRuntimeConfigYaml(context, settings)
 
+        val safeBrowsingLevel = if (settings.safeBrowsingEnabled) {
+            ContentBlocking.SafeBrowsing.DEFAULT
+        } else {
+            ContentBlocking.SafeBrowsing.NONE
+        }
+
         val contentBlocking = ContentBlocking.Settings.Builder()
             .antiTracking(
                 ContentBlocking.AntiTracking.DEFAULT or
@@ -67,7 +89,7 @@ object PrivacyConfig {
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
-            .safeBrowsing(ContentBlocking.SafeBrowsing.NONE)
+            .safeBrowsing(safeBrowsingLevel)
             .build()
 
         return GeckoRuntimeSettings.Builder()

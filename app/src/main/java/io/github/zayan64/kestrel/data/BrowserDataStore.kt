@@ -53,10 +53,11 @@ data class HistoryEntry(
 @Immutable
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
-    val dohProvider: DohProvider = DohProvider.OFF,
-    val dohStrict: Boolean = false,
+    val dohProvider: DohProvider = DohProvider.QUAD9,
+    val dohStrict: Boolean = true,
     val customDohUri: String = "",
-    val httpsOnly: Boolean = false,
+    val httpsOnly: Boolean = true,
+    val safeBrowsingEnabled: Boolean = false,
     val webrtcHardening: Boolean = true,
     val disableWebRtc: Boolean = false,
     val stripTrackingParams: Boolean = true,
@@ -88,7 +89,7 @@ class BrowserDataStore(context: Context) {
         bookmarks.any { it.url == url }
 
     fun toggleBookmark(url: String, title: String): Boolean {
-        if (url.isBlank() || url.startsWith("kestrel://") || url.startsWith("data:")) return false
+        if (url.isBlank() || url.startsWith("kestrel://") || url.startsWith("data:") || url.startsWith("moz-extension://")) return false
         val idx = bookmarks.indexOfFirst { it.url == url }
         val added = if (idx >= 0) {
             bookmarks.removeAt(idx)
@@ -272,6 +273,7 @@ class BrowserDataStore(context: Context) {
         .put("dohStrict", st.dohStrict)
         .put("customDohUri", st.customDohUri)
         .put("httpsOnly", st.httpsOnly)
+        .put("safeBrowsingEnabled", st.safeBrowsingEnabled)
         .put("webrtcHardening", st.webrtcHardening)
         .put("disableWebRtc", st.disableWebRtc)
         .put("stripTrackingParams", st.stripTrackingParams)
@@ -284,10 +286,11 @@ class BrowserDataStore(context: Context) {
     private fun settingsFromJson(s: JSONObject, keepUblockState: BrowserSettings? = null): BrowserSettings =
         BrowserSettings(
             searchEngine = SearchEngine.fromName(s.optString("searchEngine", "")),
-            dohProvider = DohProvider.fromName(s.optString("dohProvider", "")),
-            dohStrict = s.optBoolean("dohStrict", false),
+            dohProvider = s.optString("dohProvider", "").takeIf { it.isNotBlank() }?.let { DohProvider.fromName(it) } ?: DohProvider.QUAD9,
+            dohStrict = s.optBoolean("dohStrict", true),
             customDohUri = s.optString("customDohUri", ""),
-            httpsOnly = s.optBoolean("httpsOnly", false),
+            httpsOnly = s.optBoolean("httpsOnly", true),
+            safeBrowsingEnabled = s.optBoolean("safeBrowsingEnabled", false),
             webrtcHardening = s.optBoolean("webrtcHardening", true),
             disableWebRtc = s.optBoolean("disableWebRtc", false),
             stripTrackingParams = s.optBoolean("stripTrackingParams", true),

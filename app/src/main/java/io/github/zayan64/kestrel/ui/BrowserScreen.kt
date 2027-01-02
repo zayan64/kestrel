@@ -242,11 +242,15 @@ fun BrowserScreen(
                     }
                 )
             }
-        }
 
-        if (!tabManager.isFullscreen && !tabManager.isInPip) {
-            // Autocomplete suggestions above the address bar when typing
-            if (suggestions.isNotEmpty()) {
+            // Overlay suggestions & find bar inside Box so GeckoView TextureView NEVER resizes (eliminates resize flicker!)
+            if (!tabManager.isFullscreen && !tabManager.isInPip) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    if (suggestions.isNotEmpty()) {
                 Surface(
                     color = BarBg,
                     tonalElevation = 4.dp,
@@ -362,8 +366,12 @@ fun BrowserScreen(
                         }
                     }
                 }
+                }
             }
+            }
+        }
 
+        if (!tabManager.isFullscreen && !tabManager.isInPip) {
             // Bottom browser chrome with swipe-to-switch-tab gesture
             Surface(
                 color = BarBg,
@@ -383,25 +391,7 @@ fun BrowserScreen(
                     }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                    ) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = if (activeTab.isPrivate) AccentPrivate.copy(alpha = 0.35f) else Color(0xFF223045),
-                            modifier = Modifier.align(Alignment.BottomCenter)
-                        )
-                        if (!activeTab.isNewTab && activeTab.progress in 1..99) {
-                            LinearProgressIndicator(
-                                progress = { activeTab.progress / 100f },
-                                color = accent,
-                                trackColor = Color.Transparent,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
+                    LoadingProgressBar(tab = activeTab, accent = accent)
 
                     Row(
                         modifier = Modifier
@@ -986,14 +976,18 @@ private fun ShieldAndSettingsSheet(
                         fontSize = 18.sp
                     )
                     Text(
-                        text = if (tab.isNewTab) "New Tab" else "${tab.displayHost} • ${if (tab.isSecure) "HTTPS" else "HTTP"}",
+                        text = when {
+                            tab.isNewTab -> "New Tab"
+                            tab.isExtensionPage -> "${tab.displayHost} • Internal Extension"
+                            else -> "${tab.displayHost} • ${if (tab.isSecure) "HTTPS" else "HTTP"}"
+                        },
                         color = TextMuted,
                         fontSize = 12.sp
                     )
                 }
             }
 
-            if (!tab.isNewTab && tab.displayHost.isNotBlank()) {
+            if (!tab.isNewTab && !tab.isExtensionPage && tab.displayHost.isNotBlank()) {
                 val isExempt = dataStore.isHostExempt(tab.displayHost)
                 Spacer(Modifier.height(12.dp))
                 ToggleRow(
@@ -1158,6 +1152,14 @@ private fun ShieldAndSettingsSheet(
                 }
             )
             ToggleRow(
+                title = "Safe Browsing (Phishing/Malware)",
+                subtitle = "Off by default for privacy (LibreWolf stance); restart",
+                checked = st.safeBrowsingEnabled,
+                onCheckedChange = { checked ->
+                    dataStore.updateSettings { it.copy(safeBrowsingEnabled = checked) }
+                }
+            )
+            ToggleRow(
                 title = "Clear History & Site Data on Exit",
                 subtitle = "Wipes browsing history & cookies when closing Kestrel",
                 checked = st.clearOnExit,
@@ -1265,4 +1267,27 @@ private fun shareUrl(context: Context, url: String) {
         putExtra(Intent.EXTRA_TEXT, url)
     }
     context.startActivity(Intent.createChooser(sendIntent, "Share link"))
+}
+
+@Composable
+private fun LoadingProgressBar(tab: BrowserTab, accent: Color) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp)
+    ) {
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = if (tab.isPrivate) AccentPrivate.copy(alpha = 0.35f) else Color(0xFF223045),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+        if (!tab.isNewTab && tab.progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { tab.progress / 100f },
+                color = accent,
+                trackColor = Color.Transparent,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
 }

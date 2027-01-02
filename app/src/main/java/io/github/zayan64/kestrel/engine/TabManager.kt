@@ -59,12 +59,16 @@ class BrowserTab(
     val isNewTab: Boolean
         get() = url == PrivacyConfig.NEW_TAB_URL || url.isBlank()
 
+    val isExtensionPage: Boolean
+        get() = url.startsWith("moz-extension://")
+
     val isLive: Boolean
         get() = session?.isOpen == true
 
     val displayHost: String
         get() {
             if (isNewTab) return ""
+            if (isExtensionPage) return "uBlock Origin"
             return runCatching {
                 Uri.parse(url).host?.removePrefix("www.") ?: url
             }.getOrDefault(url)
@@ -279,6 +283,7 @@ class TabManager(
 
     fun clearAllSiteDataAndClose(onComplete: (Boolean) -> Unit) {
         cancelAllPendingPermissions()
+        snapshotStore.clear()
         tabs.forEach { closeSessionSafely(it) }
         clearAllSiteData(onComplete)
     }
@@ -311,12 +316,13 @@ class TabManager(
         tab.session?.takeIf { it.isOpen }?.let { return it }
         closeSessionSafely(tab)
 
+        val isExt = tab.isExtensionPage
         val newSession = GeckoSession(
             PrivacyConfig.buildSessionSettings(
-                isPrivate = tab.isPrivate,
-                desktopMode = tab.desktopMode,
-                trackingProtection = !dataStore.isHostExempt(tab.displayHost),
-                allowJavascript = !dataStore.isJsDisabled(tab.displayHost)
+                isPrivate = if (isExt) false else tab.isPrivate,
+                desktopMode = if (isExt) false else tab.desktopMode,
+                trackingProtection = if (isExt) false else !dataStore.isHostExempt(tab.displayHost),
+                allowJavascript = if (isExt) true else !dataStore.isJsDisabled(tab.displayHost)
             )
         )
         attachDelegates(tab, newSession)
@@ -491,6 +497,12 @@ class TabManager(
     }
 
     private fun syncSitePolicy(tab: BrowserTab, session: GeckoSession, url: String) {
+        if (url.startsWith("moz-extension://")) {
+            tab.lastPolicyHost = "moz-extension"
+            session.settings.useTrackingProtection = false
+            session.settings.allowJavascript = true
+            return
+        }
         val host = extractHost(url)
         if (host.isBlank() || host == tab.lastPolicyHost) return
         tab.lastPolicyHost = host
@@ -575,7 +587,7 @@ class TabManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (!url.startsWith("data:text/html") && url != "about:blank") {
                     tab.url = url
-                    tab.isSecure = url.startsWith("https://")
+                    tab.isSecure = url.startsWith("https://") || url.startsWith("moz-extension://")
                 }
                 tab.progress = 10
             }
@@ -772,7 +784,7 @@ class TabManager(
             ) {
                 if (!url.isNullOrBlank() && !url.startsWith("data:text/html") && url != "about:blank") {
                     tab.url = url
-                    tab.isSecure = url.startsWith("https://")
+                    tab.isSecure = url.startsWith("https://") || url.startsWith("moz-extension://")
                     syncSitePolicy(tab, session, url)
                 }
             }

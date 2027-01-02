@@ -51,6 +51,13 @@ class TabSnapshotStore(context: Context) {
         }
     }
 
+    fun clear() {
+        sharedIo.execute {
+            runCatching { file.delete() }
+            runCatching { tmpFile.delete() }
+        }
+    }
+
     fun load(): SavedTabsPayload {
         if (!file.exists()) return SavedTabsPayload(emptyList(), null)
         return runCatching {

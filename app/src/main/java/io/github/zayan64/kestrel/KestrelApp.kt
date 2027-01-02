@@ -20,6 +20,7 @@ import java.io.StringWriter
 class KestrelApp : Application() {
 
     private var runtime: GeckoRuntime? = null
+    private var autoInstallTriedThisLaunch = false
     lateinit var dataStore: BrowserDataStore
         private set
 
@@ -61,7 +62,8 @@ class KestrelApp : Application() {
                 val existing = list?.firstOrNull { isUBlock(it) }
                 if (existing != null) {
                     finalizeUBlock(controller, existing)
-                } else if (!dataStore.settings.ublockAutoInstallAttempted) {
+                } else if (!autoInstallTriedThisLaunch) {
+                    autoInstallTriedThisLaunch = true
                     installUBlockOrigin { _ -> }
                 } else {
                     ublockStatus = "Not installed"
@@ -99,10 +101,11 @@ class KestrelApp : Application() {
 
     fun getUBlockDashboardUrl(): String? {
         val meta = ublockExtension?.metaData ?: return null
-        val options = meta.optionsPageUrl?.takeIf { it.isNotBlank() }
-        if (options != null) return options
-        val base = meta.baseUrl?.takeIf { it.isNotBlank() } ?: return null
-        return if (base.endsWith("/")) "${base}dashboard.html" else "$base/dashboard.html"
+        val base = meta.baseUrl?.takeIf { it.isNotBlank() }
+        if (base != null) {
+            return if (base.endsWith("/")) "${base}dashboard.html" else "$base/dashboard.html"
+        }
+        return meta.optionsPageUrl?.takeIf { it.startsWith("moz-extension://") }
     }
 
     private fun installExtensionDelegates(rt: GeckoRuntime) {
