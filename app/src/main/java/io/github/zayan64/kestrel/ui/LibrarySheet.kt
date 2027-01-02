@@ -74,8 +74,21 @@ fun LibrarySheet(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("Could not read file")
+            val maxBytes = 5 * 1024 * 1024
+            val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) error("Backup file exceeds 5 MB limit")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } ?: error("Could not read file")
+            val raw = bytes.toString(Charsets.UTF_8)
             dataStore.importBackupJson(raw).onSuccess { msg ->
                 PrivacyConfig.writeRuntimeConfigYaml(context, dataStore.settings)
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()

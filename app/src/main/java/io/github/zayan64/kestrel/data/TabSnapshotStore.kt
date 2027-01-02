@@ -22,11 +22,10 @@ class TabSnapshotStore(context: Context) {
 
     private val file = File(context.filesDir, "tabs_v1.json")
     private val tmpFile = File(context.filesDir, "tabs_v1.json.tmp")
-    private val io = Executors.newSingleThreadExecutor()
 
     fun saveAsync(tabs: List<SavedTabState>, activeTabId: String?) {
         val snapshot = tabs.toList()
-        io.execute {
+        sharedIo.execute {
             runCatching {
                 val array = JSONArray()
                 for (tab in snapshot) {
@@ -74,5 +73,6 @@ class TabSnapshotStore(context: Context) {
 
     companion object {
         private const val SCHEMA_VERSION = 1
+        private val sharedIo = Executors.newSingleThreadExecutor()
     }
 }

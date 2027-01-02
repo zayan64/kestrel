@@ -18,7 +18,12 @@ object PrivacyConfig {
 
     fun resolveDohUri(settings: BrowserSettings): String? = when (settings.dohProvider) {
         DohProvider.OFF -> null
-        DohProvider.CUSTOM -> settings.customDohUri.trim().takeIf { it.startsWith("https://") }
+        DohProvider.CUSTOM -> settings.customDohUri
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\"", "")
+            .trim()
+            .takeIf { it.startsWith("https://") }
         else -> settings.dohProvider.uri
     }
 
@@ -41,8 +46,7 @@ object PrivacyConfig {
             appendLine("  general.smoothScroll: ${settings.smoothScroll}")
             appendLine("  network.trr.mode: $trrMode")
             if (dohUri != null) {
-                val safeUri = dohUri.replace("\"", "")
-                appendLine("  network.trr.uri: \"$safeUri\"")
+                appendLine("  network.trr.uri: \"$dohUri\"")
             }
         }
         runCatching { configFile.writeText(yaml, Charsets.UTF_8) }

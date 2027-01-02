@@ -52,6 +52,7 @@ class BrowserTab(
     var isSecure by mutableStateOf(false)
     var session: GeckoSession? by mutableStateOf(null)
     var lastActiveAt: Long = System.nanoTime()
+    var lastPolicyHost: String = ""
 
     val isNewTab: Boolean
         get() = url == PrivacyConfig.NEW_TAB_URL || url.isBlank()
@@ -180,8 +181,12 @@ class TabManager(
         isFullscreen = false
         closeFind()
         activeTabId = target.id
+        tabs.forEach { tab ->
+            val s = tab.session?.takeIf { it.isOpen } ?: return@forEach
+            if (tab.id != target.id) s.setActive(false)
+        }
         if (!target.isNewTab) {
-            ensureSession(target)
+            ensureSession(target).setActive(true)
         }
         trimLiveSessions(exceptTabId = target.id)
         persistNormalTabs()
@@ -211,6 +216,32 @@ class TabManager(
         persistNormalTabs()
     }
 
+    fun setAppActive(active: Boolean) {
+        val target = activeTab
+        tabs.forEach { tab ->
+            val s = tab.session?.takeIf { it.isOpen } ?: return@forEach
+            s.setActive(active && tab.id == target?.id && !tab.isNewTab)
+        }
+    }
+
+    fun cancelAllPendingPermissions() {
+        val all = buildList {
+            pendingPermission?.let { add(it) }
+            while (permissionQueue.isNotEmpty()) {
+                add(permissionQueue.pollFirst()!!)
+            }
+        }
+        pendingPermission = null
+        all.forEach { req ->
+            when (req) {
+                is PendingPermissionRequest.Content ->
+                    req.result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                is PendingPermissionRequest.Media ->
+                    runCatching { req.callback.reject() }
+            }
+        }
+    }
+
     fun closeAllPrivateTabs() {
         val toRemove = tabs.filter { it.isPrivate }
         if (toRemove.isEmpty()) return
@@ -219,7 +250,8 @@ class TabManager(
             closeSessionSafely(tab)
             tabs.remove(tab)
         }
-        clearAllSiteData()
+        // Private-mode sessions isolate cookies/storage in memory; closing all private sessions discards them
+        // without wiping the user's normal-profile cookies and site data.
         if (tabs.isEmpty()) {
             openTab(url = PrivacyConfig.NEW_TAB_URL, isPrivate = false, select = true)
         } else if (wasActivePrivate) {
@@ -227,14 +259,24 @@ class TabManager(
         }
     }
 
-    fun clearAllSiteData() {
+    fun clearAllSiteData(onComplete: (() -> Unit)? = null) {
+        val flags = StorageController.ClearFlags.COOKIES or
+            StorageController.ClearFlags.DOM_STORAGES or
+            StorageController.ClearFlags.SITE_DATA
         runCatching {
-            runtime.storageController.clearData(
-                StorageController.ClearFlags.COOKIES or
-                    StorageController.ClearFlags.DOM_STORAGES or
-                    StorageController.ClearFlags.SITE_DATA
+            runtime.storageController.clearData(flags).accept(
+                { onComplete?.invoke() },
+                { onComplete?.invoke() }
             )
+        }.onFailure {
+            onComplete?.invoke()
         }
+    }
+
+    fun clearAllSiteDataAndClose(onComplete: () -> Unit) {
+        cancelAllPendingPermissions()
+        tabs.forEach { closeSessionSafely(it) }
+        clearAllSiteData(onComplete)
     }
 
     fun ensureSession(tab: BrowserTab, loadInitial: Boolean = true): GeckoSession {
@@ -412,9 +454,20 @@ class TabManager(
     private fun closeSessionSafely(tab: BrowserTab) {
         val s = tab.session ?: return
         tab.session = null
+        tab.canGoBack = false
+        tab.canGoForward = false
+        tab.lastPolicyHost = ""
         runCatching {
             if (s.isOpen) s.close()
         }
+    }
+
+    private fun syncSitePolicy(tab: BrowserTab, session: GeckoSession, url: String) {
+        val host = extractHost(url)
+        if (host.isBlank() || host == tab.lastPolicyHost) return
+        tab.lastPolicyHost = host
+        session.settings.useTrackingProtection = !dataStore.isHostExempt(host)
+        session.settings.allowJavascript = !dataStore.isJsDisabled(host)
     }
 
     private fun handleExternalIntent(uriString: String): Boolean {
@@ -466,10 +519,11 @@ class TabManager(
             }
 
             if (tab.url.startsWith("http://") || tab.url.startsWith("https://")) {
-                req.addRequestHeader("Referer", tab.url)
-            }
-            response.headers["cookie"]?.takeIf { it.isNotBlank() }?.let {
-                req.addRequestHeader("Cookie", it)
+                runCatching {
+                    val u = Uri.parse(tab.url)
+                    val origin = "${u.scheme}://${u.host}/"
+                    req.addRequestHeader("Referer", origin)
+                }
             }
             response.headers["user-agent"]?.takeIf { it.isNotBlank() }?.let {
                 req.addRequestHeader("User-Agent", it)
@@ -535,6 +589,21 @@ class TabManager(
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 enqueueDownload(tab, response)
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                if (tab.session === session) closeSessionSafely(tab)
+                if (tab.id == activeTabId && !tab.isNewTab) {
+                    Toast.makeText(context, "Tab crashed — reloading", Toast.LENGTH_SHORT).show()
+                    mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                }
+            }
+
+            override fun onKill(session: GeckoSession) {
+                if (tab.session === session) closeSessionSafely(tab)
+                if (tab.id == activeTabId && !tab.isNewTab) {
+                    mainHandler.post { if (tab.id == activeTabId && !tab.isNewTab) ensureSession(tab) }
+                }
             }
         }
 
@@ -644,6 +713,9 @@ class TabManager(
                         return GeckoResult.fromValue(AllowOrDeny.DENY)
                     }
                 }
+                if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                    syncSitePolicy(tab, session, uri)
+                }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 
@@ -656,6 +728,7 @@ class TabManager(
                 if (!url.isNullOrBlank() && !url.startsWith("data:text/html") && url != "about:blank") {
                     tab.url = url
                     tab.isSecure = url.startsWith("https://")
+                    syncSitePolicy(tab, session, url)
                 }
             }
 

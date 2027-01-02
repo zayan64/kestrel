@@ -28,11 +28,12 @@ import io.github.zayan64.kestrel.data.TabSnapshotStore
 import io.github.zayan64.kestrel.engine.TabManager
 import io.github.zayan64.kestrel.ui.BrowserScreen
 import org.mozilla.geckoview.GeckoSession
+import java.util.ArrayDeque
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var tabManager: TabManager
-    private var pendingAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private val pendingAndroidPermQueue = ArrayDeque<GeckoSession.PermissionDelegate.Callback>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -50,8 +51,13 @@ class MainActivity : ComponentActivity() {
             snapshotStore = snapshotStore,
             dataStore = app.dataStore,
             onRequestAndroidPermissions = { permissions, callback ->
-                pendingAndroidPermCallback = callback
-                androidPermLauncherRef?.invoke(permissions)
+                val launcher = androidPermLauncherRef
+                if (launcher == null) {
+                    callback.reject()
+                } else {
+                    pendingAndroidPermQueue.addLast(callback)
+                    launcher.invoke(permissions)
+                }
             }
         )
         tabManager.restoreOrInit(intent?.dataString)
@@ -61,8 +67,7 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) { results ->
                 val allGranted = results.values.all { it }
-                val cb = pendingAndroidPermCallback
-                pendingAndroidPermCallback = null
+                val cb = pendingAndroidPermQueue.pollFirst()
                 if (allGranted) cb?.grant() else cb?.reject()
             }
 
@@ -105,9 +110,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onClearAndExit = {
                             app.dataStore.clearHistory()
-                            tabManager.clearAllSiteData()
-                            tabManager.releaseAllSessions()
-                            finishAndRemoveTask()
+                            tabManager.clearAllSiteDataAndClose {
+                                finishAndRemoveTask()
+                            }
                         }
                     )
                 }
@@ -154,23 +159,37 @@ class MainActivity : ComponentActivity() {
         tabManager.openTab(url = uri, isPrivate = false, select = true)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::tabManager.isInitialized) tabManager.setAppActive(true)
+    }
+
     override fun onStop() {
-        tabManager.persistNormalTabs()
+        if (::tabManager.isInitialized) {
+            tabManager.setAppActive(false)
+            tabManager.persistNormalTabs()
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
         androidPermLauncherRef = null
-        pendingAndroidPermCallback = null
-        if (isFinishing) {
-            val app = application as KestrelApp
-            if (app.dataStore.settings.clearOnExit) {
-                app.dataStore.clearHistory()
-                tabManager.clearAllSiteData()
+        while (pendingAndroidPermQueue.isNotEmpty()) {
+            pendingAndroidPermQueue.pollFirst()?.reject()
+        }
+        if (::tabManager.isInitialized) {
+            tabManager.cancelAllPendingPermissions()
+            if (isFinishing) {
+                val app = application as KestrelApp
+                if (app.dataStore.settings.clearOnExit) {
+                    app.dataStore.clearHistory()
+                    tabManager.clearAllSiteDataAndClose {}
+                } else {
+                    tabManager.releaseAllSessions()
+                }
+            } else {
+                tabManager.releaseAllSessions()
             }
-            tabManager.releaseAllSessions()
-        } else {
-            tabManager.persistNormalTabs()
         }
         super.onDestroy()
     }

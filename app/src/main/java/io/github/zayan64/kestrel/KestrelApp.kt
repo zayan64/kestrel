@@ -62,7 +62,6 @@ class KestrelApp : Application() {
                 if (existing != null) {
                     finalizeUBlock(controller, existing)
                 } else if (!dataStore.settings.ublockAutoInstallAttempted) {
-                    dataStore.updateSettings { it.copy(ublockAutoInstallAttempted = true) }
                     installUBlockOrigin { _ -> }
                 } else {
                     ublockStatus = "Not installed"
@@ -76,7 +75,7 @@ class KestrelApp : Application() {
 
     private fun finalizeUBlock(controller: WebExtensionController, ext: WebExtension) {
         ublockExtension = ext
-        dataStore.updateSettings { it.copy(ublockInstalled = true) }
+        dataStore.updateSettings { it.copy(ublockInstalled = true, ublockAutoInstallAttempted = true) }
         val ver = ext.metaData?.version ?: "installed"
         val isEnabled = ext.metaData?.enabled == true
         if (!isEnabled) {
